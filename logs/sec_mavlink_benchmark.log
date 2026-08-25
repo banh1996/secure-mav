@@ -1,0 +1,132 @@
+2026-08-20 21:55:27.241243 | INFO  | sec_mavlink                  | Initializing Secure-MAVLink Benchmarking System (PID: 13048)...
+2026-08-20 21:55:27.241321 | INFO  | sec_mavlink                  | ==========================================================================================
+2026-08-20 21:55:27.241343 | INFO  | sec_mavlink                  |  EXECUTING BENCHMARK SUITE (10000 Iterations per Configuration)
+2026-08-20 21:55:27.241361 | INFO  | sec_mavlink                  | ==========================================================================================
+2026-08-20 21:55:27.241402 | INFO  | sec_mavlink                  | Starting microbenchmark for 'Heartbeat' using cipher 'ChaCha20-Poly1305' (10000 iterations)...
+2026-08-20 21:55:27.257208 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.257241 | INFO  | sec_mavlink::metrics         |  BENCHMARK REPORT: Heartbeat | Cipher: ChaCha20-Poly1305
+2026-08-20 21:55:27.257256 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.257269 | INFO  | sec_mavlink::metrics         |  Payload: 9 B | Plain Wire: 21 B | Secure Wire: 50 B | Overhead: +29 B (+138.10%)
+2026-08-20 21:55:27.257281 | INFO  | sec_mavlink::metrics         |  Iterations: 10000
+2026-08-20 21:55:27.257294 | INFO  | sec_mavlink::metrics         |  Encryption Latency (µs) -> Mean: 0.727 | Min: 0.541 | Max: 29.333 | P50: 0.708 | P95: 0.834 | P99: 0.875
+2026-08-20 21:55:27.257307 | INFO  | sec_mavlink::metrics         |  Decryption Latency (µs) -> Mean: 0.668 | Min: 0.500 | Max: 40.166 | P50: 0.667 | P95: 0.791 | P99: 0.833
+2026-08-20 21:55:27.257318 | INFO  | sec_mavlink::metrics         |  Full Pipeline Latency (µs) -> Mean: 1.396 | StdDev: 0.737 | P95: 1.584 | P99: 1.709
+2026-08-20 21:55:27.257331 | INFO  | sec_mavlink::metrics         |  Processing Throughput: 650057.69 msgs/sec (260023.08 KB/sec)
+2026-08-20 21:55:27.257342 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+
+2026-08-20 21:55:27.257360 | INFO  | sec_mavlink                  | Starting microbenchmark for 'Attitude' using cipher 'ChaCha20-Poly1305' (10000 iterations)...
+2026-08-20 21:55:27.273352 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.273399 | INFO  | sec_mavlink::metrics         |  BENCHMARK REPORT: Attitude | Cipher: ChaCha20-Poly1305
+2026-08-20 21:55:27.273427 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.273450 | INFO  | sec_mavlink::metrics         |  Payload: 28 B | Plain Wire: 40 B | Secure Wire: 69 B | Overhead: +29 B (+72.50%)
+2026-08-20 21:55:27.273465 | INFO  | sec_mavlink::metrics         |  Iterations: 10000
+2026-08-20 21:55:27.273480 | INFO  | sec_mavlink::metrics         |  Encryption Latency (µs) -> Mean: 0.723 | Min: 0.541 | Max: 40.584 | P50: 0.667 | P95: 0.792 | P99: 0.834
+2026-08-20 21:55:27.273495 | INFO  | sec_mavlink::metrics         |  Decryption Latency (µs) -> Mean: 0.680 | Min: 0.458 | Max: 32.083 | P50: 0.667 | P95: 0.750 | P99: 0.833
+2026-08-20 21:55:27.273510 | INFO  | sec_mavlink::metrics         |  Full Pipeline Latency (µs) -> Mean: 1.403 | StdDev: 0.984 | P95: 1.542 | P99: 1.625
+2026-08-20 21:55:27.273777 | INFO  | sec_mavlink::metrics         |  Processing Throughput: 640741.54 msgs/sec (353689.33 KB/sec)
+2026-08-20 21:55:27.273799 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+
+2026-08-20 21:55:27.273919 | INFO  | sec_mavlink                  | Starting microbenchmark for 'GlobalPositionInt' using cipher 'ChaCha20-Poly1305' (10000 iterations)...
+2026-08-20 21:55:27.286493 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.286524 | INFO  | sec_mavlink::metrics         |  BENCHMARK REPORT: GlobalPositionInt | Cipher: ChaCha20-Poly1305
+2026-08-20 21:55:27.286533 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.286542 | INFO  | sec_mavlink::metrics         |  Payload: 28 B | Plain Wire: 40 B | Secure Wire: 69 B | Overhead: +29 B (+72.50%)
+2026-08-20 21:55:27.286549 | INFO  | sec_mavlink::metrics         |  Iterations: 10000
+2026-08-20 21:55:27.286557 | INFO  | sec_mavlink::metrics         |  Encryption Latency (µs) -> Mean: 0.529 | Min: 0.458 | Max: 32.833 | P50: 0.500 | P95: 0.584 | P99: 0.667
+2026-08-20 21:55:27.286565 | INFO  | sec_mavlink::metrics         |  Decryption Latency (µs) -> Mean: 0.613 | Min: 0.334 | Max: 940.250 | P50: 0.500 | P95: 0.583 | P99: 0.625
+2026-08-20 21:55:27.286573 | INFO  | sec_mavlink::metrics         |  Full Pipeline Latency (µs) -> Mean: 1.143 | StdDev: 9.657 | P95: 1.167 | P99: 1.250
+2026-08-20 21:55:27.286580 | INFO  | sec_mavlink::metrics         |  Processing Throughput: 809894.19 msgs/sec (447061.59 KB/sec)
+2026-08-20 21:55:27.286586 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+
+2026-08-20 21:55:27.286595 | INFO  | sec_mavlink                  | Starting microbenchmark for 'CommandLong' using cipher 'ChaCha20-Poly1305' (10000 iterations)...
+2026-08-20 21:55:27.296879 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.296892 | INFO  | sec_mavlink::metrics         |  BENCHMARK REPORT: CommandLong | Cipher: ChaCha20-Poly1305
+2026-08-20 21:55:27.296899 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.296908 | INFO  | sec_mavlink::metrics         |  Payload: 33 B | Plain Wire: 45 B | Secure Wire: 74 B | Overhead: +29 B (+64.44%)
+2026-08-20 21:55:27.296973 | INFO  | sec_mavlink::metrics         |  Iterations: 10000
+2026-08-20 21:55:27.296984 | INFO  | sec_mavlink::metrics         |  Encryption Latency (µs) -> Mean: 0.486 | Min: 0.375 | Max: 12.916 | P50: 0.459 | P95: 0.542 | P99: 0.583
+2026-08-20 21:55:27.296991 | INFO  | sec_mavlink::metrics         |  Decryption Latency (µs) -> Mean: 0.444 | Min: 0.375 | Max: 13.125 | P50: 0.417 | P95: 0.500 | P99: 0.542
+2026-08-20 21:55:27.296997 | INFO  | sec_mavlink::metrics         |  Full Pipeline Latency (µs) -> Mean: 0.930 | StdDev: 0.309 | P95: 1.042 | P99: 1.084
+2026-08-20 21:55:27.297003 | INFO  | sec_mavlink::metrics         |  Processing Throughput: 990372.78 msgs/sec (586300.69 KB/sec)
+2026-08-20 21:55:27.297009 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+
+2026-08-20 21:55:27.297017 | INFO  | sec_mavlink                  | Starting microbenchmark for 'Heartbeat' using cipher 'AES-128-GCM' (10000 iterations)...
+2026-08-20 21:55:27.318466 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.318485 | INFO  | sec_mavlink::metrics         |  BENCHMARK REPORT: Heartbeat | Cipher: AES-128-GCM
+2026-08-20 21:55:27.318492 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.318498 | INFO  | sec_mavlink::metrics         |  Payload: 9 B | Plain Wire: 21 B | Secure Wire: 50 B | Overhead: +29 B (+138.10%)
+2026-08-20 21:55:27.318504 | INFO  | sec_mavlink::metrics         |  Iterations: 10000
+2026-08-20 21:55:27.318509 | INFO  | sec_mavlink::metrics         |  Encryption Latency (µs) -> Mean: 1.057 | Min: 0.916 | Max: 29.958 | P50: 1.042 | P95: 1.166 | P99: 1.167
+2026-08-20 21:55:27.318516 | INFO  | sec_mavlink::metrics         |  Decryption Latency (µs) -> Mean: 1.016 | Min: 0.875 | Max: 10.791 | P50: 1.000 | P95: 1.084 | P99: 1.125
+2026-08-20 21:55:27.318528 | INFO  | sec_mavlink::metrics         |  Full Pipeline Latency (µs) -> Mean: 2.074 | StdDev: 0.485 | P95: 2.250 | P99: 2.292
+2026-08-20 21:55:27.318534 | INFO  | sec_mavlink::metrics         |  Processing Throughput: 469806.15 msgs/sec (187922.46 KB/sec)
+2026-08-20 21:55:27.318539 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+
+2026-08-20 21:55:27.318547 | INFO  | sec_mavlink                  | Starting microbenchmark for 'Attitude' using cipher 'AES-128-GCM' (10000 iterations)...
+2026-08-20 21:55:27.343506 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.343529 | INFO  | sec_mavlink::metrics         |  BENCHMARK REPORT: Attitude | Cipher: AES-128-GCM
+2026-08-20 21:55:27.343536 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.343542 | INFO  | sec_mavlink::metrics         |  Payload: 28 B | Plain Wire: 40 B | Secure Wire: 69 B | Overhead: +29 B (+72.50%)
+2026-08-20 21:55:27.343549 | INFO  | sec_mavlink::metrics         |  Iterations: 10000
+2026-08-20 21:55:27.343555 | INFO  | sec_mavlink::metrics         |  Encryption Latency (µs) -> Mean: 1.241 | Min: 1.041 | Max: 259.000 | P50: 1.166 | P95: 1.291 | P99: 2.333
+2026-08-20 21:55:27.343560 | INFO  | sec_mavlink::metrics         |  Decryption Latency (µs) -> Mean: 1.190 | Min: 1.000 | Max: 83.208 | P50: 1.125 | P95: 1.250 | P99: 2.334
+2026-08-20 21:55:27.343566 | INFO  | sec_mavlink::metrics         |  Full Pipeline Latency (µs) -> Mean: 2.430 | StdDev: 3.606 | P95: 2.500 | P99: 4.667
+2026-08-20 21:55:27.343571 | INFO  | sec_mavlink::metrics         |  Processing Throughput: 403086.99 msgs/sec (222504.02 KB/sec)
+2026-08-20 21:55:27.343576 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+
+2026-08-20 21:55:27.343583 | INFO  | sec_mavlink                  | Starting microbenchmark for 'GlobalPositionInt' using cipher 'AES-128-GCM' (10000 iterations)...
+2026-08-20 21:55:27.367132 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.367148 | INFO  | sec_mavlink::metrics         |  BENCHMARK REPORT: GlobalPositionInt | Cipher: AES-128-GCM
+2026-08-20 21:55:27.367154 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.367161 | INFO  | sec_mavlink::metrics         |  Payload: 28 B | Plain Wire: 40 B | Secure Wire: 69 B | Overhead: +29 B (+72.50%)
+2026-08-20 21:55:27.367166 | INFO  | sec_mavlink::metrics         |  Iterations: 10000
+2026-08-20 21:55:27.367171 | INFO  | sec_mavlink::metrics         |  Encryption Latency (µs) -> Mean: 1.160 | Min: 1.083 | Max: 9.208 | P50: 1.125 | P95: 1.208 | P99: 1.417
+2026-08-20 21:55:27.367176 | INFO  | sec_mavlink::metrics         |  Decryption Latency (µs) -> Mean: 1.133 | Min: 1.041 | Max: 31.208 | P50: 1.125 | P95: 1.167 | P99: 1.375
+2026-08-20 21:55:27.367181 | INFO  | sec_mavlink::metrics         |  Full Pipeline Latency (µs) -> Mean: 2.293 | StdDev: 0.477 | P95: 2.334 | P99: 2.833
+2026-08-20 21:55:27.367185 | INFO  | sec_mavlink::metrics         |  Processing Throughput: 427183.84 msgs/sec (235805.48 KB/sec)
+2026-08-20 21:55:27.367190 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+
+2026-08-20 21:55:27.367196 | INFO  | sec_mavlink                  | Starting microbenchmark for 'CommandLong' using cipher 'AES-128-GCM' (10000 iterations)...
+2026-08-20 21:55:27.394533 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.394563 | INFO  | sec_mavlink::metrics         |  BENCHMARK REPORT: CommandLong | Cipher: AES-128-GCM
+2026-08-20 21:55:27.394569 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+2026-08-20 21:55:27.394574 | INFO  | sec_mavlink::metrics         |  Payload: 33 B | Plain Wire: 45 B | Secure Wire: 74 B | Overhead: +29 B (+64.44%)
+2026-08-20 21:55:27.394580 | INFO  | sec_mavlink::metrics         |  Iterations: 10000
+2026-08-20 21:55:27.394586 | INFO  | sec_mavlink::metrics         |  Encryption Latency (µs) -> Mean: 1.347 | Min: 1.167 | Max: 16.625 | P50: 1.333 | P95: 1.375 | P99: 1.667
+2026-08-20 21:55:27.394591 | INFO  | sec_mavlink::metrics         |  Decryption Latency (µs) -> Mean: 1.321 | Min: 1.166 | Max: 15.042 | P50: 1.292 | P95: 1.334 | P99: 1.625
+2026-08-20 21:55:27.394596 | INFO  | sec_mavlink::metrics         |  Full Pipeline Latency (µs) -> Mean: 2.668 | StdDev: 0.506 | P95: 2.709 | P99: 3.292
+2026-08-20 21:55:27.394601 | INFO  | sec_mavlink::metrics         |  Processing Throughput: 367680.85 msgs/sec (217667.06 KB/sec)
+2026-08-20 21:55:27.394606 | INFO  | sec_mavlink::metrics         | ==========================================================================================
+
+2026-08-20 21:55:27.394614 | INFO  | sec_mavlink                  | All 8 benchmark suites completed successfully. Full logs recorded in 'logs/sec_mavlink_benchmark.log'
+2026-08-20 21:55:27.394620 | INFO  | sec_mavlink                  | ==========================================================================================
+2026-08-20 21:55:27.394625 | INFO  | sec_mavlink                  |  STARTING LIVE SECURE-MAVLINK TELEMETRY & ATTACK RESILIENCE SIMULATION
+2026-08-20 21:55:27.394630 | INFO  | sec_mavlink                  | ==========================================================================================
+2026-08-20 21:55:27.394635 | INFO  | sec_mavlink                  | [PHASE 1] Initializing X25519 ECDH + HKDF Mutual Key Exchange...
+2026-08-20 21:55:27.394670 | INFO  | sec_mavlink                  |   --> GCS transmitted Key Exchange Request (51 bytes)
+2026-08-20 21:55:27.394713 | INFO  | sec_mavlink                  |   <-- UAV responded with Public Key & Nonce (48 bytes)
+2026-08-20 21:55:27.394750 | INFO  | sec_mavlink                  |   [+] Handshake Succeeded! Both parties established Session ID: 0x8888
+2026-08-20 21:55:27.394756 | DEBUG | sec_mavlink                  |   [+] Session Salt: 0xB86912FB
+2026-08-20 21:55:27.394760 | INFO  | sec_mavlink                  | 
+[PHASE 2] Simulating Normal Telemetry Stream (Heartbeat & Mission Waypoint Commands)...
+2026-08-20 21:55:27.394767 | INFO  | sec_mavlink                  |   [RX #1] UAV received valid encrypted command ID: 76 from GCS (Counter: 1)
+2026-08-20 21:55:27.394772 | INFO  | sec_mavlink                  |   [RX #2] UAV received valid encrypted command ID: 76 from GCS (Counter: 2)
+2026-08-20 21:55:27.394781 | INFO  | sec_mavlink                  |   [RX #3] UAV received valid encrypted command ID: 76 from GCS (Counter: 3)
+2026-08-20 21:55:27.394787 | INFO  | sec_mavlink                  |   [RX #4] UAV received valid encrypted command ID: 76 from GCS (Counter: 4)
+2026-08-20 21:55:27.394793 | INFO  | sec_mavlink                  |   [RX #5] UAV received valid encrypted command ID: 76 from GCS (Counter: 5)
+2026-08-20 21:55:27.394798 | INFO  | sec_mavlink                  | 
+[PHASE 3] Simulating Attacker Threat 1: Eavesdropping / Passive Interception
+2026-08-20 21:55:27.394802 | INFO  | sec_mavlink                  |   [!] Attacker intercepted raw wire frame (74 bytes)
+2026-08-20 21:55:27.394807 | INFO  | sec_mavlink                  |   [!] Attacker sees Outer Msg ID: 0x00FE00, Session: 0x8888, Counter: 5
+2026-08-20 21:55:27.394811 | INFO  | sec_mavlink                  |   [!] Attacker payload is encrypted ciphertext: [CC, E2, A9, 61, 3C, D9, 93, BD]...
+2026-08-20 21:55:27.394815 | INFO  | sec_mavlink                  |   [+] Confidentiality PRESERVED (Attacker cannot decipher waypoint coordinates or commands).
+2026-08-20 21:55:27.394823 | INFO  | sec_mavlink                  | 
+[PHASE 4] Simulating Attacker Threat 2: Active Frame Tampering (Bit Flip / Payload Modification)
+2026-08-20 21:55:27.394828 | INFO  | sec_mavlink                  |   [+] Integrity Defense Verified: Checksum rejected corrupted packet before decryption!
+2026-08-20 21:55:27.394832 | INFO  | sec_mavlink                  | 
+[PHASE 5] Simulating Attacker Threat 3: Packet Replay Injection Attack
+2026-08-20 21:55:27.394836 | INFO  | sec_mavlink                  |   [+] Anti-Replay Defense Verified: Stale packet counter rejected (ReplayDetected)
+2026-08-20 21:55:27.394845 | INFO  | sec_mavlink                  | ==========================================================================================
+2026-08-20 21:55:27.394849 | INFO  | sec_mavlink                  |  SIMULATION & SECURITY VALIDATION COMPLETED SUCCESSFULLY
+2026-08-20 21:55:27.394853 | INFO  | sec_mavlink                  | ==========================================================================================
+

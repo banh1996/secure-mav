@@ -1,0 +1,11 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+*.bk
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Output artifacts that can be generated
+paper/output/
