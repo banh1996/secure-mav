@@ -1,0 +1,48 @@
+{
+  "date": "2026-11-13",
+  "device": "ESP32-D0WD-V3 rev 3.0",
+  "serial_port": "/dev/cu.usbserial-0001",
+  "sha256": {
+    "Cargo.lock": "87312c6370d1f7d1199388527c8894f69a0633eb528dc310ca96216a4ba95fec",
+    "esp32_mavlink/platformio.ini": "117009cd79dc976d112e5751d4b54970b38bb29c35936cecee277fb74622e214",
+    "esp32_mavlink/src/main.cpp": "ea33609d83d170510a3bca28602a6a087eab40c65fc76840a5973f783600e9c8",
+    "esp32_mavlink/include/smep_handshake.h": "c87bd1ea3ee2f659ea4dcf5899e56a6e735525136896303dc4bac633dbbe28e9",
+    "esp32_mavlink/include/sec_L2_L3_core.h": "ea5ac781cecc74180fe452a68193c51a653e39c066ec46edda679165b0127a77",
+    "esp32_mavlink/include/sec_mavlink_esp32.h": "a8cf9d4dc07caac30a7597c580654764e2e605e26c1d1eee4d6d1f0cb11e1c0b",
+    "esp32_mavlink/include/esp32_whitebox_vault.h": "cdddbaac69fee401656db5115e4ad52b14b6c4f259c814d113cc3ddb1a1aaedc",
+    "src/crypto/handshake.rs": "1f9c1418b62c62e8e7d15447a99e5b0c2c6647f0b605fde6765d844a82f2def3",
+    "src/bin/esp32_gcs.rs": "bf42734d892b868feebc342863ba8b20851cb21427e15c76de8c098120005a4c",
+    "tests/esp32_hardware.rs": "6549e4b2eff0cb785862e8b9614f99733f23c6e0e98831f0e37859726b62c710",
+    "esp32_mavlink/.pio/build/esp32dev/firmware.bin": "2f4b35bdae6768cd85071cd53a6d138db8d3e0740f39edc6a607fe70f060bb64",
+    "logs/smep_v2_flash_2026-11-13.log": "c405c7322ac987b36f51132959e3ca045825f501ef1b5c6248e4fac4d762ff6e",
+    "logs/smep_v2_gcs_2026-11-13.log": "44a885e5cbb7f7238726a5085b5b7301c63d419f8388954738181b389b2b8c14",
+    "logs/smep_v2_hardware_tests_2026-11-13.log": "56cd6b023ffedf4e29004a4b3fa606d53ce1813fc30d8a97d621c45d7783b177",
+    "logs/smep_v2_serial_2026-11-13.log": "46635b457501d6514a14bd2d0c48aa26fb8952e5a664e114e895865e175e03dc",
+    "logs/smep_v2_native_tests_2026-11-13.log": "a6c4c24986a952a2c3d0d6c9f186a982fddeb58bcf49124d4359e811f920c684",
+    "logs/smep_v2_rust_tests_2026-11-13.log": "bd296ee240d6dbb4cdb019c7612999e2214248e3b55468e3d8f9823185049f69"
+  },
+  "build": {
+    "platform": "espressif32 7.1.3",
+    "framework": "framework-arduinoespressif32 4.20017.260907+sha.dcc1105b",
+    "toolchain": "Xtensa GCC 8.4.0+2021r2-patch5",
+    "crypto": "rweather/Crypto 0.4.0",
+    "static_ram_bytes": 49260,
+    "flash_bytes": 785437,
+    "cpu_mhz": 240
+  },
+  "validation": {
+    "rust_tests_passed": 40,
+    "native_interop_tests_passed": 2,
+    "physical_integration_tests_passed": 1,
+    "physical_cipher_suites": [
+      "AES-128-GCM",
+      "ChaCha20-Poly1305"
+    ],
+    "release_gcs_passed": true,
+    "benchmark_iterations_per_configuration": 500,
+    "benchmark_payload_bytes": 28,
+    "benchmark_runs": 1,
+    "wifi": "connected, modem sleep disabled",
+    "warmup": "embedded self-tests only; no separate warm-up phase"
+  }
+}

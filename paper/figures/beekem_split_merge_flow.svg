@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 1060 560" role="img" aria-labelledby="t2 d2">
+  <title id="t2">Decentralized PQ-BeeKEM Dynamic Swarm Split, Strict Cross-Partition Backward Secrecy, and 1-Op Causal Merge</title>
+  <desc id="d2">Four-stage decentralized protocol flow for an 8-UAV swarm: (1) Unified genesis state Op_0; (2) Partition split into Subgroup A {0..3} (Op_A, absent=0x00F0) and Subgroup B {4..7} (Op_B, absent=0x000F) with independent keys; (3) Re-encounter via BKB1 RSSI hysteresis producing a deterministic Conflict-Key Root {Op_A, Op_B} with strict cross-partition backward secrecy; (4) Single O(log N) causal merge Op_M authored by ESP32 Leaf #3 collapsing conflicts to 1 head.</desc>
+  <defs>
+    <marker id="arr2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155"/>
+    </marker>
+  </defs>
+  <rect width="1060" height="560" fill="white"/>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#0f172a">
+    <text x="530" y="27" text-anchor="middle" font-size="17.2" font-weight="bold">Decentralized PQ-BeeKEM Swarm Split, Cross-Partition Backward Secrecy &amp; 1-Op Causal Merge</text>
+
+    <!-- Stage 1 -->
+    <rect x="20" y="46" width="224" height="404" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1.3"/>
+    <rect x="20" y="46" width="224" height="34" rx="8" fill="#1e3a8a"/>
+    <text x="132" y="68" text-anchor="middle" font-size="12" font-weight="bold" fill="white">1. Unified Swarm (Op_0)</text>
+
+    <circle cx="132" cy="116" r="19" fill="#dbeafe" stroke="#2563eb" stroke-width="1.6"/>
+    <text x="132" y="114" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#1e40af">Root 7</text>
+    <text x="132" y="125" text-anchor="middle" font-size="8.2" fill="#1e3a8a">[Op_0]</text>
+
+    <line x1="118" y1="131" x2="82" y2="168" stroke="#475569" stroke-width="1.3"/>
+    <line x1="146" y1="131" x2="182" y2="168" stroke="#475569" stroke-width="1.3"/>
+
+    <rect x="44" y="168" width="76" height="34" rx="5" fill="#eff6ff" stroke="#3b82f6"/>
+    <text x="82" y="183" text-anchor="middle" font-size="9.5" font-weight="bold">Node 3</text>
+    <text x="82" y="196" text-anchor="middle" font-size="8.3" fill="#475569">cov=0..3</text>
+
+    <rect x="144" y="168" width="76" height="34" rx="5" fill="#eff6ff" stroke="#3b82f6"/>
+    <text x="182" y="183" text-anchor="middle" font-size="9.5" font-weight="bold">Node 11</text>
+    <text x="182" y="196" text-anchor="middle" font-size="8.3" fill="#475569">cov=4..7</text>
+
+    <rect x="34" y="220" width="94" height="36" rx="4" fill="#dcfce7" stroke="#16a34a"/>
+    <text x="81" y="236" text-anchor="middle" font-size="9.3" font-weight="bold" fill="#166534">UAVs #0..#3</text>
+    <text x="81" y="249" text-anchor="middle" font-size="8.3" fill="#14532d">(ESP32 = #3)</text>
+
+    <rect x="136" y="220" width="94" height="36" rx="4" fill="#dcfce7" stroke="#16a34a"/>
+    <text x="183" y="236" text-anchor="middle" font-size="9.3" font-weight="bold" fill="#166534">UAVs #4..#7</text>
+    <text x="183" y="249" text-anchor="middle" font-size="8.3" fill="#14532d">Peer Wing</text>
+
+    <rect x="34" y="274" width="196" height="160" rx="5" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="44" y="294" font-size="10" font-weight="bold" fill="#1e3a8a">State Invariants:</text>
+    <text x="44" y="313" font-size="9.5">• Causal Heads: [Op_0] (1 head)</text>
+    <text x="44" y="331" font-size="9.5">• Traffic Key: KeyID(Op_0)</text>
+    <text x="44" y="349" font-size="9.5">• TreeRAM (N=8 PQ): 6,972 B</text>
+    <text x="44" y="367" font-size="9.5" fill="#166534" font-weight="bold">• Idle mlkem_dk: 0 B in DRAM</text>
+    <text x="44" y="387" font-size="9.3" fill="#475569">• 1 Hz BKB1 Beacons + 2 Hz</text>
+    <text x="44" y="402" font-size="9.3" fill="#475569">  Group SMEP-BK broadcast</text>
+    <text x="44" y="421" font-size="9.3" fill="#475569">• No leader / server needed</text>
+
+    <!-- Arrow 1 -> 2 -->
+    <line x1="244" y1="248" x2="268" y2="248" stroke="#334155" stroke-width="2" marker-end="url(#arr2)"/>
+
+    <!-- Stage 2 -->
+    <rect x="272" y="46" width="256" height="404" rx="8" fill="#f8fafc" stroke="#d97706" stroke-width="1.4"/>
+    <rect x="272" y="46" width="256" height="34" rx="8" fill="#b45309"/>
+    <text x="400" y="68" text-anchor="middle" font-size="12" font-weight="bold" fill="white">2. Autonomous Split (Disjoint Keys)</text>
+
+    <rect x="284" y="92" width="232" height="156" rx="6" fill="#eff6ff" stroke="#2563eb"/>
+    <text x="400" y="111" text-anchor="middle" font-size="10.6" font-weight="bold" fill="#1e40af">Partition A: UAVs {0, 1, 2, 3}</text>
+    <text x="294" y="129" font-size="9.5">• Beacon timeout &gt; 4 s for {4..7}</text>
+    <text x="294" y="146" font-size="9.5">• Sponsor #0 emits Op_A (parent=Op_0):</text>
+    <text x="294" y="162" font-size="9.5" font-weight="bold" fill="#1d4ed8">  absent_mask = 0x00F0 (4,276 B / 18 ch)</text>
+    <text x="294" y="179" font-size="9.5" fill="#166534" font-weight="bold">• ZERO CTs encrypted to {4..7}!</text>
+    <text x="294" y="196" font-size="9.5">• Prunes pre-split keys → KeyID(Op_A)</text>
+    <text x="294" y="213" font-size="9.5">• Sends secret mission msg M_A</text>
+    <text x="294" y="232" font-size="9.2" fill="#475569">  (Encrypted under Key(Op_A))</text>
+
+    <line x1="286" y1="258" x2="514" y2="258" stroke="#dc2626" stroke-width="1.6" stroke-dasharray="5 4"/>
+    <text x="400" y="254" text-anchor="middle" font-size="9" font-weight="bold" fill="#dc2626">RF Out-of-Range Barrier</text>
+
+    <rect x="284" y="268" width="232" height="168" rx="6" fill="#fdf2f8" stroke="#db2777"/>
+    <text x="400" y="287" text-anchor="middle" font-size="10.6" font-weight="bold" fill="#9d174d">Partition B: UAVs {4, 5, 6, 7}</text>
+    <text x="294" y="305" font-size="9.5">• Beacon timeout &gt; 4 s for {0..3}</text>
+    <text x="294" y="322" font-size="9.5">• Sponsor #4 emits Op_B (parent=Op_0):</text>
+    <text x="294" y="338" font-size="9.5" font-weight="bold" fill="#be185d">  absent_mask = 0x000F (4,276 B / 18 ch)</text>
+    <text x="294" y="355" font-size="9.5" fill="#166534" font-weight="bold">• ZERO CTs encrypted to {0..3}!</text>
+    <text x="294" y="372" font-size="9.5">• Independent traffic KeyID(Op_B)</text>
+    <text x="294" y="389" font-size="9.5">• Sends secret mission msg M_B</text>
+    <text x="294" y="408" font-size="9.3" fill="#9d174d" font-weight="bold">• Optional CRDT Revoke: rev_mask |= 2^r</text>
+    <text x="294" y="424" font-size="9.1" fill="#475569">  survives all subsequent merges!</text>
+
+    <!-- Arrow 2 -> 3 -->
+    <line x1="528" y1="248" x2="552" y2="248" stroke="#334155" stroke-width="2" marker-end="url(#arr2)"/>
+
+    <!-- Stage 3 -->
+    <rect x="556" y="46" width="236" height="404" rx="8" fill="#f8fafc" stroke="#7c3aed" stroke-width="1.4"/>
+    <rect x="556" y="46" width="236" height="34" rx="8" fill="#6d28d9"/>
+    <text x="674" y="68" text-anchor="middle" font-size="12" font-weight="bold" fill="white">3. Re-Encounter &amp; Conflict Tree</text>
+
+    <rect x="572" y="92" width="204" height="58" rx="6" fill="#fef2f2" stroke="#dc2626" stroke-width="1.4"/>
+    <text x="674" y="110" text-anchor="middle" font-size="10.2" font-weight="bold" fill="#991b1b">Root 7: Conflict Set (2 Versions)</text>
+    <text x="674" y="126" text-anchor="middle" font-size="9.3" fill="#7f1d1d">{ Op_A (cov=0..3), Op_B (cov=4..7) }</text>
+    <text x="674" y="141" text-anchor="middle" font-size="9.1" font-weight="bold" fill="#166534">+0 B PQ Heap (Root has no mlkem_ek!)</text>
+
+    <line x1="640" y1="150" x2="614" y2="176" stroke="#475569" stroke-width="1.3"/>
+    <line x1="708" y1="150" x2="734" y2="176" stroke="#475569" stroke-width="1.3"/>
+
+    <rect x="568" y="176" width="94" height="42" rx="5" fill="#dbeafe" stroke="#2563eb"/>
+    <text x="615" y="193" text-anchor="middle" font-size="9.4" font-weight="bold" fill="#1e40af">Node 3 [Op_A]</text>
+    <text x="615" y="208" text-anchor="middle" font-size="8.5" fill="#1e3a8a">cov=0x000F ✓</text>
+
+    <rect x="686" y="176" width="94" height="42" rx="5" fill="#fce7f3" stroke="#db2777"/>
+    <text x="733" y="193" text-anchor="middle" font-size="9.4" font-weight="bold" fill="#9d174d">Node 11 [Op_B]</text>
+    <text x="733" y="208" text-anchor="middle" font-size="8.5" fill="#831843">cov=0x00F0 ✓</text>
+
+    <rect x="568" y="232" width="212" height="204" rx="5" fill="#ffffff" stroke="#cbd5e1"/>
+    <text x="578" y="251" font-size="9.9" font-weight="bold" fill="#5b21b6">Hysteresis &amp; Backward Secrecy:</text>
+    <text x="578" y="269" font-size="9.3">1. BKB1 RSSI ≥ −82 dBm × 3 streak</text>
+    <text x="578" y="286" font-size="9.3">2. BKQ1 syncs missing Op_A / Op_B</text>
+    <text x="578" y="303" font-size="9.3">3. A applies Op_B → NO_KEY (st=2)</text>
+    <text x="578" y="320" font-size="9.3">   B applies Op_A → NO_KEY (st=2)</text>
+    <text x="578" y="339" font-size="9.3" fill="#dc2626" font-weight="bold">4. STRICT BACKWARD SECRECY:</text>
+    <text x="578" y="355" font-size="9.2" fill="#991b1b">   • A CANNOT decrypt M_B!</text>
+    <text x="578" y="371" font-size="9.2" fill="#991b1b">   • B CANNOT decrypt M_A!</text>
+    <text x="578" y="390" font-size="9.3" fill="#166534" font-weight="bold">5. Identical Merkle tree_hash</text>
+    <text x="578" y="406" font-size="9.2" fill="#334155">   across all 8 UAVs in any</text>
+    <text x="578" y="421" font-size="9.2" fill="#334155">   packet arrival permutation!</text>
+
+    <!-- Arrow 3 -> 4 -->
+    <line x1="792" y1="248" x2="816" y2="248" stroke="#334155" stroke-width="2" marker-end="url(#arr2)"/>
+
+    <!-- Stage 4 -->
+    <rect x="820" y="46" width="220" height="404" rx="8" fill="#f8fafc" stroke="#16a34a" stroke-width="1.5"/>
+    <rect x="820" y="46" width="220" height="34" rx="8" fill="#15803d"/>
+    <text x="930" y="68" text-anchor="middle" font-size="12" font-weight="bold" fill="white">4. 1-Op O(log N) Merge (Op_M)</text>
+
+    <circle cx="930" cy="116" r="20" fill="#dcfce7" stroke="#16a34a" stroke-width="1.8"/>
+    <text x="930" y="114" text-anchor="middle" font-size="9.6" font-weight="bold" fill="#166534">Root 7</text>
+    <text x="930" y="126" text-anchor="middle" font-size="8.4" fill="#14532d">[Op_M]</text>
+
+    <rect x="832" y="152" width="196" height="284" rx="5" fill="#ffffff" stroke="#86efac"/>
+    <text x="842" y="172" font-size="9.9" font-weight="bold" fill="#166534">Single Broadcast Merge Op_M:</text>
+    <text x="842" y="190" font-size="9.3">• parents = [Op_A, Op_B], absent = 0</text>
+    <text x="842" y="207" font-size="9.3">• resolve(copath) hits unconflicted</text>
+    <text x="842" y="223" font-size="9.3">  subtrees Node 11, Node 1, Leaf #2</text>
+    <text x="842" y="240" font-size="9.3" font-weight="bold" fill="#5b21b6">• Only 3 Hybrid CTs (O(log N))!</text>
+    <text x="842" y="259" font-size="9.3">• PQ-Hybrid: 5,098 B (22 chunks)</text>
+    <text x="842" y="275" font-size="9.3" font-weight="bold" fill="#1e40af">  ESP32 Create CPU = 427.1 ms</text>
+    <text x="842" y="293" font-size="9.3">• Classical: 394 B (2 chunks)</text>
+    <text x="842" y="309" font-size="9.3" font-weight="bold" fill="#0f766e">  ESP32 Create CPU = 325.8 ms</text>
+    <text x="842" y="329" font-size="9.3" fill="#166534" font-weight="bold">• Dominates &amp; frees conflict keys</text>
+    <text x="842" y="346" font-size="9.3">• All 8 UAVs share KeyID(Op_M)</text>
+    <text x="842" y="365" font-size="9.3" fill="#dc2626" font-weight="bold">• Pre-merge M_A &amp; M_B STAY</text>
+    <text x="842" y="381" font-size="9.3" fill="#dc2626" font-weight="bold">  UNREADABLE across partitions!</text>
+    <text x="842" y="401" font-size="9.2" fill="#475569">• Double-merge race: 4-slot ring</text>
+    <text x="842" y="417" font-size="9.2" fill="#475569">  decrypts BOTH branches (0% drop)</text>
+
+    <!-- Bottom Causal DAG Summary Bar -->
+    <rect x="20" y="464" width="1020" height="80" rx="7" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.2"/>
+    <text x="38" y="486" font-size="11.4" font-weight="bold" fill="#1e3a8a">Causal Operation DAG &amp; Soundness/Completeness Resolution Invariant (Verified Across 2-Way, 3-Way, Asymmetric &amp; Interleaved Splits):</text>
+    <text x="38" y="507" font-size="10.2" fill="#1e293b">• Causal Diamond:  Op_0 (Genesis)  →  { Op_A (cov = 0x000F),  Op_B (cov = 0x00F0) }  →  Op_M (parents = [Op_A, Op_B], cov = 0x00FF)</text>
+    <text x="38" y="527" font-size="10.2" fill="#166534" font-weight="bold">• Exact Resolution Rule:  resolve(x, target_mask) selects node x iff |versions(x)| == 1 AND v.covered_mask == (target_mask &amp; subtree_mask(x)); else descends!</text>
+  </g>
+</svg>

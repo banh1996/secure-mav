@@ -5,6 +5,7 @@ use aes_gcm::{Aes128Gcm, Key as Aes128Key, Nonce as AesGcmNonce};
 use chacha20poly1305::{ChaCha20Poly1305, Key as ChaChaKey, Nonce as ChaChaNonce};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use zeroize::Zeroizing;
 
 /// Supported AEAD Cipher Suites
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,11 +41,18 @@ impl fmt::Display for CryptoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             CryptoError::EncryptionFailed => write!(f, "AEAD encryption failed"),
-            CryptoError::DecryptionFailed => write!(f, "AEAD decryption or tag verification failed"),
+            CryptoError::DecryptionFailed => {
+                write!(f, "AEAD decryption or tag verification failed")
+            }
             CryptoError::InvalidKeyLength => write!(f, "Invalid key length for cipher suite"),
             CryptoError::InvalidNonceLength => write!(f, "Invalid nonce length"),
-            CryptoError::TagVerificationFailed => write!(f, "Authentication tag mismatch / payload tampered"),
-            CryptoError::ReplayDetected => write!(f, "Replay attack detected: stale or duplicate packet counter"),
+            CryptoError::TagVerificationFailed => {
+                write!(f, "Authentication tag mismatch / payload tampered")
+            }
+            CryptoError::ReplayDetected => write!(
+                f,
+                "Replay attack detected: stale or duplicate packet counter"
+            ),
             CryptoError::HandshakeFailed(msg) => write!(f, "Key exchange handshake error: {}", msg),
         }
     }
@@ -67,13 +75,17 @@ pub fn construct_nonce(session_salt: u32, counter: u64) -> [u8; 12] {
 /// AEAD Engine encapsulating key and cipher state
 pub struct AeadEngine {
     cipher_suite: CipherSuite,
-    key: Vec<u8>,
+    key: Zeroizing<Vec<u8>>,
     session_salt: u32,
 }
 
 impl AeadEngine {
     /// Create a new AEAD engine with specified cipher suite, raw key bytes, and session salt.
-    pub fn new(cipher_suite: CipherSuite, key: &[u8], session_salt: u32) -> Result<Self, CryptoError> {
+    pub fn new(
+        cipher_suite: CipherSuite,
+        key: &[u8],
+        session_salt: u32,
+    ) -> Result<Self, CryptoError> {
         let expected_key_len = match cipher_suite {
             CipherSuite::ChaCha20Poly1305 => 32,
             CipherSuite::Aes128Gcm => 16,
@@ -85,7 +97,7 @@ impl AeadEngine {
 
         Ok(Self {
             cipher_suite,
-            key: key[..expected_key_len].to_vec(),
+            key: Zeroizing::new(key[..expected_key_len].to_vec()),
             session_salt,
         })
     }
@@ -97,7 +109,12 @@ impl AeadEngine {
     /// Encrypt plaintext using AEAD with Additional Authenticated Data (AAD).
     ///
     /// Returns ciphertext with appended 16-byte authentication tag.
-    pub fn encrypt(&self, counter: u64, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    pub fn encrypt(
+        &self,
+        counter: u64,
+        aad: &[u8],
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
         let nonce_bytes = construct_nonce(self.session_salt, counter);
 
         match self.cipher_suite {
@@ -108,7 +125,9 @@ impl AeadEngine {
                     msg: plaintext,
                     aad,
                 };
-                cipher.encrypt(nonce, payload).map_err(|_| CryptoError::EncryptionFailed)
+                cipher
+                    .encrypt(nonce, payload)
+                    .map_err(|_| CryptoError::EncryptionFailed)
             }
             CipherSuite::Aes128Gcm => {
                 let cipher = Aes128Gcm::new(Aes128Key::<Aes128Gcm>::from_slice(&self.key));
@@ -117,7 +136,9 @@ impl AeadEngine {
                     msg: plaintext,
                     aad,
                 };
-                cipher.encrypt(nonce, payload).map_err(|_| CryptoError::EncryptionFailed)
+                cipher
+                    .encrypt(nonce, payload)
+                    .map_err(|_| CryptoError::EncryptionFailed)
             }
         }
     }
@@ -125,7 +146,12 @@ impl AeadEngine {
     /// Decrypt ciphertext and verify authentication tag against AAD.
     ///
     /// Returns decrypted plaintext if valid, or `CryptoError::DecryptionFailed` if corrupted/tampered.
-    pub fn decrypt(&self, counter: u64, aad: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    pub fn decrypt(
+        &self,
+        counter: u64,
+        aad: &[u8],
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
         let nonce_bytes = construct_nonce(self.session_salt, counter);
 
         match self.cipher_suite {
@@ -136,7 +162,9 @@ impl AeadEngine {
                     msg: ciphertext,
                     aad,
                 };
-                cipher.decrypt(nonce, payload).map_err(|_| CryptoError::DecryptionFailed)
+                cipher
+                    .decrypt(nonce, payload)
+                    .map_err(|_| CryptoError::DecryptionFailed)
             }
             CipherSuite::Aes128Gcm => {
                 let cipher = Aes128Gcm::new(Aes128Key::<Aes128Gcm>::from_slice(&self.key));
@@ -145,7 +173,9 @@ impl AeadEngine {
                     msg: ciphertext,
                     aad,
                 };
-                cipher.decrypt(nonce, payload).map_err(|_| CryptoError::DecryptionFailed)
+                cipher
+                    .decrypt(nonce, payload)
+                    .map_err(|_| CryptoError::DecryptionFailed)
             }
         }
     }

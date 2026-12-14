@@ -3,9 +3,19 @@
 **/*.rs.bk
 *.bk
 
+# PlatformIO build artifacts
+.pio/
+esp32_mavlink/.pio/
+
 # OS files
 .DS_Store
 Thumbs.db
 
 # Output artifacts that can be generated
 paper/output/
+paper/overleaf_submission/
+paper/figures/*.pdf
+
+# Local identity & Wi-Fi provisioning (never commit seeds or credentials)
+/secrets/
+/esp32_mavlink/include/*.local.h

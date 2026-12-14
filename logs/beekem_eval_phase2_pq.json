@@ -1,0 +1,297 @@
+{
+  "campaign_a_scaling": {
+    "classical_n16": {
+      "cpu_kem_ms": {
+        "max": 163.0,
+        "mean": 162.97,
+        "min": 162.94,
+        "n": 20,
+        "p50": 162.97,
+        "sd": 0.02
+      },
+      "cpu_total_ms": {
+        "max": 267.68,
+        "mean": 265.15,
+        "min": 263.43,
+        "n": 20,
+        "p50": 264.82,
+        "sd": 1.07
+      },
+      "cpu_verify_ms": {
+        "max": 99.38,
+        "mean": 96.86,
+        "min": 95.16,
+        "n": 20,
+        "p50": 96.61,
+        "sd": 1.07
+      },
+      "free_heap_bytes": 208828,
+      "mode": "classical",
+      "num_leaves": 16,
+      "op_bytes": 449,
+      "op_chunks": 2,
+      "ota_rtt_ms": {
+        "max": 345.96,
+        "mean": 288.63,
+        "min": 275.32,
+        "n": 20,
+        "p50": 280.7,
+        "sd": 20.56
+      },
+      "tree_ram_bytes": 7580
+    },
+    "classical_n4": {
+      "cpu_kem_ms": {
+        "max": 97.91,
+        "mean": 97.81,
+        "min": 97.77,
+        "n": 20,
+        "p50": 97.82,
+        "sd": 0.03
+      },
+      "cpu_total_ms": {
+        "max": 200.31,
+        "mean": 197.47,
+        "min": 195.74,
+        "n": 20,
+        "p50": 197.58,
+        "sd": 1.34
+      },
+      "cpu_verify_ms": {
+        "max": 99.81,
+        "mean": 97.1,
+        "min": 95.33,
+        "n": 20,
+        "p50": 97.18,
+        "sd": 1.33
+      },
+      "free_heap_bytes": 208828,
+      "mode": "classical",
+      "num_leaves": 4,
+      "op_bytes": 307,
+      "op_chunks": 2,
+      "ota_rtt_ms": {
+        "max": 302.48,
+        "mean": 222.77,
+        "min": 206.21,
+        "n": 20,
+        "p50": 212.58,
+        "sd": 26.74
+      },
+      "tree_ram_bytes": 1724
+    },
+    "classical_n8": {
+      "cpu_kem_ms": {
+        "max": 130.42,
+        "mean": 130.38,
+        "min": 130.36,
+        "n": 20,
+        "p50": 130.39,
+        "sd": 0.02
+      },
+      "cpu_total_ms": {
+        "max": 233.11,
+        "mean": 231.11,
+        "min": 228.36,
+        "n": 20,
+        "p50": 231.39,
+        "sd": 1.49
+      },
+      "cpu_verify_ms": {
+        "max": 99.02,
+        "mean": 97.02,
+        "min": 94.24,
+        "n": 20,
+        "p50": 97.32,
+        "sd": 1.49
+      },
+      "free_heap_bytes": 208828,
+      "mode": "classical",
+      "num_leaves": 8,
+      "op_bytes": 378,
+      "op_chunks": 2,
+      "ota_rtt_ms": {
+        "max": 355.0,
+        "mean": 256.4,
+        "min": 239.51,
+        "n": 20,
+        "p50": 245.56,
+        "sd": 30.74
+      },
+      "tree_ram_bytes": 3676
+    },
+    "pq-hybrid_n16": {
+      "cpu_kem_ms": {
+        "max": 226.02,
+        "mean": 225.93,
+        "min": 225.83,
+        "n": 20,
+        "p50": 225.94,
+        "sd": 0.05
+      },
+      "cpu_total_ms": {
+        "max": 347.95,
+        "mean": 344.74,
+        "min": 342.27,
+        "n": 20,
+        "p50": 344.8,
+        "sd": 1.18
+      },
+      "cpu_verify_ms": {
+        "max": 102.76,
+        "mean": 99.5,
+        "min": 96.96,
+        "n": 20,
+        "p50": 99.5,
+        "sd": 1.18
+      },
+      "free_heap_bytes": 198764,
+      "mode": "pq-hybrid",
+      "num_leaves": 16,
+      "op_bytes": 6721,
+      "op_chunks": 28,
+      "ota_rtt_ms": {
+        "max": 512.0,
+        "mean": 453.43,
+        "min": 429.04,
+        "n": 20,
+        "p50": 437.19,
+        "sd": 29.77
+      },
+      "tree_ram_bytes": 16508
+    },
+    "pq-hybrid_n4": {
+      "cpu_kem_ms": {
+        "max": 130.49,
+        "mean": 130.44,
+        "min": 130.42,
+        "n": 20,
+        "p50": 130.43,
+        "sd": 0.01
+      },
+      "cpu_total_ms": {
+        "max": 235.93,
+        "mean": 233.76,
+        "min": 230.36,
+        "n": 20,
+        "p50": 233.49,
+        "sd": 1.37
+      },
+      "cpu_verify_ms": {
+        "max": 99.91,
+        "mean": 97.75,
+        "min": 94.33,
+        "n": 20,
+        "p50": 97.47,
+        "sd": 1.38
+      },
+      "free_heap_bytes": 207828,
+      "mode": "pq-hybrid",
+      "num_leaves": 4,
+      "op_bytes": 3443,
+      "op_chunks": 15,
+      "ota_rtt_ms": {
+        "max": 338.31,
+        "mean": 287.6,
+        "min": 282.42,
+        "n": 20,
+        "p50": 284.23,
+        "sd": 12.19
+      },
+      "tree_ram_bytes": 2588
+    },
+    "pq-hybrid_n8": {
+      "cpu_kem_ms": {
+        "max": 178.52,
+        "mean": 178.18,
+        "min": 178.1,
+        "n": 20,
+        "p50": 178.17,
+        "sd": 0.09
+      },
+      "cpu_total_ms": {
+        "max": 289.28,
+        "mean": 287.12,
+        "min": 285.21,
+        "n": 20,
+        "p50": 287.0,
+        "sd": 1.16
+      },
+      "cpu_verify_ms": {
+        "max": 100.67,
+        "mean": 98.45,
+        "min": 96.48,
+        "n": 20,
+        "p50": 98.33,
+        "sd": 1.15
+      },
+      "free_heap_bytes": 205332,
+      "mode": "pq-hybrid",
+      "num_leaves": 8,
+      "op_bytes": 5082,
+      "op_chunks": 21,
+      "ota_rtt_ms": {
+        "max": 453.87,
+        "mean": 364.17,
+        "min": 353.21,
+        "n": 20,
+        "p50": 356.46,
+        "sd": 23.2
+      },
+      "tree_ram_bytes": 6972
+    }
+  },
+  "campaign_b_split_merge": {
+    "classical": {
+      "backward_secret_ok": 20,
+      "esp32_create_merge_cpu_ms": {
+        "max": 325.83,
+        "mean": 325.76,
+        "min": 325.73,
+        "n": 20,
+        "p50": 325.76,
+        "sd": 0.02
+      },
+      "esp32_merge_op_bytes": 394,
+      "merge_converged_ok": 20,
+      "runs": 20
+    },
+    "pq-hybrid": {
+      "backward_secret_ok": 20,
+      "esp32_create_merge_cpu_ms": {
+        "max": 427.44,
+        "mean": 427.08,
+        "min": 426.96,
+        "n": 20,
+        "p50": 427.03,
+        "sd": 0.13
+      },
+      "esp32_merge_op_bytes": 5098,
+      "merge_converged_ok": 20,
+      "runs": 20
+    }
+  },
+  "campaign_c_pq_broadcast_loss": {
+    "0pct": {
+      "rep1_ok": 15,
+      "rep2_ok": 15,
+      "runs": 15
+    },
+    "10pct": {
+      "rep1_ok": 0,
+      "rep2_ok": 8,
+      "runs": 15
+    },
+    "15pct": {
+      "rep1_ok": 0,
+      "rep2_ok": 9,
+      "runs": 15
+    },
+    "5pct": {
+      "rep1_ok": 6,
+      "rep2_ok": 15,
+      "runs": 15
+    }
+  },
+  "protocol": "Embedded BeeKEM Phase 2 (Minimalist PQ-Hybrid ML-KEM-512 + X25519 vs Classical + 10-Arena KeyVault)"
+}

@@ -1,0 +1,3 @@
+#pragma once
+#define EFUSE_BLK0_RDATA1_REG 1U
+#define EFUSE_BLK0_RDATA2_REG 2U

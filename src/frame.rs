@@ -257,14 +257,17 @@ impl SecureMavlinkFrame {
         let compid = buf[6];
         let msgid = (buf[7] as u32) | ((buf[8] as u32) << 8) | ((buf[9] as u32) << 16);
 
-        if msgid != SEC_ENCRYPTED_CONTAINER_MSG_ID || (incompat_flags & MAVLINK_INCOMPAT_FLAG_SECURE) == 0 {
+        if msgid != SEC_ENCRYPTED_CONTAINER_MSG_ID
+            || (incompat_flags & MAVLINK_INCOMPAT_FLAG_SECURE) == 0
+        {
             return None;
         }
 
         let session_id = BigEndian::read_u16(&buf[10..12]);
         let counter = BigEndian::read_u64(&buf[12..20]);
         let ciphertext_and_tag = buf[20..10 + sec_payload_len].to_vec();
-        let checksum = (buf[10 + sec_payload_len] as u16) | ((buf[10 + sec_payload_len + 1] as u16) << 8);
+        let checksum =
+            (buf[10 + sec_payload_len] as u16) | ((buf[10 + sec_payload_len + 1] as u16) << 8);
 
         let frame = Self {
             incompat_flags,
@@ -293,7 +296,7 @@ impl SecureMavlinkFrame {
         replay_filter: &mut AntiReplayFilter,
     ) -> Result<(u32, Vec<u8>), CryptoError> {
         // 1. Anti-Replay Check
-        if !replay_filter.check_and_update(self.counter) {
+        if !replay_filter.check(self.counter) {
             return Err(CryptoError::ReplayDetected);
         }
 
@@ -315,7 +318,11 @@ impl SecureMavlinkFrame {
             return Err(CryptoError::DecryptionFailed);
         }
 
-        let inner_msgid = (plaintext[0] as u32) | ((plaintext[1] as u32) << 8) | ((plaintext[2] as u32) << 16);
+        if !replay_filter.check_and_update(self.counter) {
+            return Err(CryptoError::ReplayDetected);
+        }
+        let inner_msgid =
+            (plaintext[0] as u32) | ((plaintext[1] as u32) << 8) | ((plaintext[2] as u32) << 16);
         let inner_payload = plaintext[3..].to_vec();
 
         Ok((inner_msgid, inner_payload))
@@ -345,18 +352,20 @@ mod tests {
         let mut replay_filter = AntiReplayFilter::new();
 
         let hb = Heartbeat::new_quadrotor_active();
-        let secure_frame =
-            SecureMavlinkFrame::encrypt_message(1, 1, 5, 0x1001, 1, &hb, &engine).expect("Encryption failed");
+        let secure_frame = SecureMavlinkFrame::encrypt_message(1, 1, 5, 0x1001, 1, &hb, &engine)
+            .expect("Encryption failed");
 
         let wire_bytes = secure_frame.serialize();
-        let parsed_frame = SecureMavlinkFrame::deserialize(&wire_bytes).expect("Deserialization failed");
+        let parsed_frame =
+            SecureMavlinkFrame::deserialize(&wire_bytes).expect("Deserialization failed");
 
         let (inner_msgid, inner_payload) = parsed_frame
             .decrypt_and_verify(&engine, &mut replay_filter)
             .expect("Decryption failed");
 
         assert_eq!(inner_msgid, Heartbeat::MSG_ID);
-        let recovered_hb = Heartbeat::deserialize_payload(&inner_payload).expect("Heartbeat deserialize failed");
+        let recovered_hb =
+            Heartbeat::deserialize_payload(&inner_payload).expect("Heartbeat deserialize failed");
         assert_eq!(hb, recovered_hb);
     }
 

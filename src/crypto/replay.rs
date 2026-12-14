@@ -43,6 +43,15 @@ impl AntiReplayFilter {
         self.highest_counter
     }
 
+    /// Read-only precheck. Commit with check_and_update only after authentication.
+    pub fn check(&self, counter: u64) -> bool {
+        if !self.initialized || counter > self.highest_counter {
+            return true;
+        }
+        let diff = self.highest_counter - counter;
+        diff < WINDOW_SIZE && self.bitmap & (1u64 << diff) == 0
+    }
+
     /// Check if a packet counter is valid (not replayed and within acceptable window),
     /// and update the filter state upon acceptance.
     ///
@@ -97,7 +106,11 @@ mod tests {
     fn test_sequential_packets() {
         let mut filter = AntiReplayFilter::new();
         for i in 1..=100 {
-            assert!(filter.check_and_update(i), "Packet {} should be accepted", i);
+            assert!(
+                filter.check_and_update(i),
+                "Packet {} should be accepted",
+                i
+            );
         }
         assert_eq!(filter.highest_counter(), 100);
     }
@@ -109,9 +122,15 @@ mod tests {
         assert!(filter.check_and_update(11));
 
         // Replaying packet 10 must fail
-        assert!(!filter.check_and_update(10), "Replayed packet 10 must be rejected");
+        assert!(
+            !filter.check_and_update(10),
+            "Replayed packet 10 must be rejected"
+        );
         // Replaying packet 11 must fail
-        assert!(!filter.check_and_update(11), "Replayed packet 11 must be rejected");
+        assert!(
+            !filter.check_and_update(11),
+            "Replayed packet 11 must be rejected"
+        );
     }
 
     #[test]
@@ -137,8 +156,14 @@ mod tests {
         assert!(filter.check_and_update(100));
 
         // Window covers [100 - 63 = 37 .. 100]
-        assert!(filter.check_and_update(37), "Boundary packet 37 should be accepted");
-        assert!(!filter.check_and_update(36), "Stale packet 36 outside window must be rejected");
+        assert!(
+            filter.check_and_update(37),
+            "Boundary packet 37 should be accepted"
+        );
+        assert!(
+            !filter.check_and_update(36),
+            "Stale packet 36 outside window must be rejected"
+        );
         assert!(!filter.check_and_update(1), "Old packet 1 must be rejected");
     }
 }

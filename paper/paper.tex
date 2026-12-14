@@ -1,0 +1,1272 @@
+% Clean IEEEtran Two-Column LaTeX Manuscript
+% Compiles directly in VS Code (LaTeX Workshop / TeX Live) and Overleaf
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\DeclareUnicodeCharacter{00B1}{\ensuremath{\pm}}
+\DeclareUnicodeCharacter{00B5}{\ensuremath{\mu}}
+\DeclareUnicodeCharacter{00B7}{\ensuremath{\cdot}}
+\DeclareUnicodeCharacter{00D7}{\ensuremath{\times}}
+\DeclareUnicodeCharacter{2013}{--}
+\DeclareUnicodeCharacter{2014}{---}
+\DeclareUnicodeCharacter{2192}{\ensuremath{\rightarrow}}
+\DeclareUnicodeCharacter{2194}{\ensuremath{\leftrightarrow}}
+\DeclareUnicodeCharacter{2212}{\ensuremath{-}}
+\DeclareUnicodeCharacter{2264}{\ensuremath{\le}}
+\DeclareUnicodeCharacter{2265}{\ensuremath{\ge}}
+\providecommand{\tightlist}{\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+
+% Highlight unresolved NEED_INFO placeholders during pre-submission review
+\newcommand{\needinfo}{\textbf{\colorbox{yellow!35}{\textcolor{red!75!black}{NEED\_INFO}}}}
+
+\markboth{IEEE TRANSACTIONS / CONFERENCE SUBMISSION DRAFT --- VENUE:
+\needinfo{}}{PQ-BeeKEM: Partition-Tolerant Post-Quantum Continuous Group
+Key Agreement and Zero-Idle-DK RAM Vaulting for Broadcast UAV Swarms on
+ESP32}
+
+\IEEEpubid{\makebox[\columnwidth]{979-8-XXXX-XXXX-X/26/\$31.00
+\copyright~2026 IEEE (COPYRIGHT/ISBN/DOI:
+\needinfo{}) \hfill} \hspace{\columnsep}\makebox[\columnwidth]{ }}
+
+\begin{document}
+
+\title{PQ-BeeKEM: Partition-Tolerant Post-Quantum Continuous Group Key
+Agreement and Zero-Idle-DK RAM Vaulting for Broadcast UAV Swarms on
+ESP32}
+
+\author{
+  \IEEEauthorblockN{\needinfo{} (First Author Full
+Name), \IEEEmembership{\needinfo{} (IEEE Membership
+Grade)}, and \needinfo{} (Co-Author Full Name(s) and IEEE Membership
+Grade(s))}
+  \IEEEauthorblockA{
+    Department / Lab: \needinfo{} (Provisional: UAV Cybersecurity \&
+Autonomous Systems Laboratory)\\
+    Institution / University: \needinfo{}, City, Postal Code, Country:
+\needinfo{}\\
+    E-mail: \needinfo{}; ORCID: \needinfo{}
+  }
+  \thanks{Manuscript received \needinfo{}; revised \needinfo{}; accepted
+\needinfo{}. Date of publication \needinfo{}; date of current version
+\needinfo{}. This work was supported by \needinfo{} under Grant
+\needinfo{}. Recommended for acceptance by \needinfo{}.}
+  \thanks{The authors are with \needinfo{} (Department, Institution,
+City, Postal Code, Country; e-mail: \needinfo{}; ORCID: \needinfo{}).
+Corresponding author: \needinfo{}.}
+  \thanks{Digital Object Identifier: \needinfo{}}
+}
+
+\maketitle
+\IEEEpubidadjcol
+
+\begin{abstract}
+Small unmanned aerial vehicle (UAV) swarms operating over connectionless
+Layer-2 broadcast radios such as Espressif ESP-NOW
+(\texttt{FF:FF:FF:FF:FF:FF}, 250-byte maximum payload) routinely split
+into isolated sub-swarms around terrain or interference zones and later
+rejoin in flight without a ground coordinator. Standard Messaging Layer
+Security (MLS, IETF RFC 9420) and leader-sequenced TreeKEM variants
+stall during symmetric partitions because concurrent commits fork the
+epoch timeline irreconcilably. Decentralized conflict-tree protocols
+such as Ink \& Switch's BeeKEM tolerate concurrent updates, yet they
+assume host-class memory and classical elliptic-curve keys whose
+post-quantum lattice equivalents quickly exhaust microcontroller SRAM.
+We present PQ-BeeKEM, an embedded post-quantum continuous group key
+agreement (CGKA) protocol paired with causal-keyed MAVLink v2
+authenticated encryption (\texttt{Group\ SMEP-BK}, \(+35\) B over
+unsigned MAVLink v2; generic L2/L3 envelope, \(+26\) B) and a ten-arena
+physical RAM seed-masking vault on the \texttt{ESP32-D0WD-V3}
+microcontroller. PQ-BeeKEM supports runtime-selectable
+\texttt{PQ-Hybrid} (NIST FIPS 203 \texttt{ML-KEM-512} + \texttt{X25519}
++ \texttt{Ed25519}) and \texttt{Classical} (\texttt{X25519} +
+\texttt{Ed25519}) modes over a causal Directed Acyclic Graph (DAG) of
+signed \texttt{BKO1} operations. Disconnected sub-swarms rekey
+independently, preserve cross-partition backward secrecy so reunited
+peers cannot read pre-merge traffic from sibling partitions, retain
+monotonic CRDT post-compromise revocations across merges, and reconverge
+in one \(O(\log N)\) broadcast operation. Fitting post-quantum conflict
+trees within 320 KiB of SRAM and 250-byte frames relies on five
+implementation choices: omitting unused root \texttt{mlkem\_ek} keys
+(saving 800 B per operation), sharing one ephemeral \texttt{X25519}
+public key across \(m\) copath ciphertexts (saving \(32(m-1)\) B),
+framing multi-chunk operations with an 8-byte \texttt{"SC"} header (242
+B payload per frame), representing node keys with a four-state
+\texttt{EkKind} layout that combines zero-copy Flash DROM leaf pointers
+(12,800 B in \texttt{.rodata}) with 32-byte SHA-256 self-path digests
+(\texttt{EK\_HASH\_32}) to cut active \(N=8\) tree RAM from 128,320 B
+(125.3 KiB) to 6,972 B (6.81 KiB, a 94.5\% reduction), and scattering
+four 32-byte direct-path seeds across four physical memory banks
+(\texttt{DRAM}, 32-bit \texttt{IRAM}, \texttt{SRAM1\_DMA}, and 62.5\% of
+8 KiB \texttt{RTC\_SLOW\_MEM}) so zero bytes of idle plaintext
+1,632-byte \texttt{ML-KEM-512} decapsulation keys sit in DRAM.
+Dual-transport ESP32 builds consume 76,944 B (23.5\%, Wi-Fi UDP
+\(\le 250\)-B testbench) and 78,464 B (23.9\%, native ESP-NOW broadcast
+with RSSI hysteresis) of static RAM and 62.8\%--63.1\% of flash, leaving
+198.8--208.8 KiB of free heap for \(N \in \{4, 8, 16\}\). On physical
+\texttt{ESP32-D0WD-V3} hardware, \texttt{PQ-Hybrid} \texttt{BKO1}
+processing takes \(233.76 \pm 1.37\) ms (\(N=4\)), \(287.12 \pm 1.16\)
+ms (\(N=8\)), and \(344.74 \pm 1.18\) ms (\(N=16\)), representing an
+18.4\%--30.0\% CPU increase over \texttt{Classical}. ESP32-authored
+2-way merges finish in \(427.08 \pm 0.13\) ms (\texttt{PQ-Hybrid}, 5,098
+B / 22 chunks) and \(325.76 \pm 0.02\) ms (\texttt{Classical}, 394 B / 2
+chunks) with 20/20 cross-partition backward secrecy and 20/20 bit-exact
+\texttt{tree\_hash} convergence, while \(2\times\) jittered broadcast
+retransmission raises \texttt{PQ-Hybrid} delivery at 5\% per-chunk loss
+from 40.0\% to 100.0\% (15/15).
+\end{abstract}
+
+\begin{IEEEkeywords}
+Authenticated encryption with associated data (AEAD), BeeKEM, conflict-free replicated data types (CRDTs), continuous group key agreement (CGKA), ESP32, ESP-NOW, key masking, MAVLink, Messaging Layer Security (MLS), ML-KEM, network partition tolerance, post-quantum cryptography, unmanned aerial vehicle (UAV) swarms
+\end{IEEEkeywords}
+
+\section{Introduction}
+
+Small unmanned aerial vehicle (UAV) swarms often exchange MAVLink v2
+telemetry, formation coordinates, and mission updates over
+connectionless Layer-2 broadcast links such as Espressif ESP-NOW
+(\texttt{FF:FF:FF:FF:FF:FF}), which runs directly over 2.4 GHz IEEE
+802.11 vendor action frames without an access point or IP routing
+infrastructure \cite{yaacoub2020security,javaid2012cyber,meier2015mavlink,koubaa2019micro,espressif_espnow}. Despite carrying
+flight-critical traffic, standard MAVLink v2 frames include only a
+non-cryptographic CRC-16 checksum \cite{mavlink_serialization}. The protocol's optional
+13-byte signing footer computes a truncated SHA-256 hash \cite{nist_fips180_4} over a
+static pre-shared secret rather than a standard HMAC construction
+\cite{rfc2104}, leaving payloads in cleartext and providing neither forward
+secrecy (FS) nor post-compromise member eviction \cite{mavlink_signing}.
+
+Bringing group key agreement to broadcast drone swarms in obstructed or
+contested airspace runs into three practical problems that existing
+protocols tend to solve only in isolation.
+
+First, swarm topology splits and merges symmetrically. When terrain
+masking, canyon flight, or localized interference divides an \(N\)-UAV
+formation into separate sub-swarms (for example, \(A = \{0..3\}\) and
+\(B = \{4..7\}\)), each group still needs to rotate keys, evict captured
+nodes locally, and keep communicating internally. Once line-of-sight
+returns, the two groups should merge back into a single cryptographic
+session without ground-station intervention, and without exposing
+messages sent inside \(A\) during the split to members of \(B\)
+(cross-partition backward secrecy). Standard IETF Messaging Layer
+Security (MLS, RFC 9420 \cite{rfc9420_mls} and RFC 9750 \cite{rfc9750_mls_arch}) and
+implementations such as OpenMLS \cite{soler2026mls} assume a single commit order
+serialized by a Delivery Service. If two disconnected sub-swarms both
+advance from epoch \(e\) to \(e+1\), their ratchet trees diverge and
+cannot be reconciled without tearing down and rebuilding the group
+\cite{dietz2023swarm}. Leader-sequenced sliding-window TreeKEM schemes likewise
+assume one linear epoch history. At the other end of the spectrum, Ink
+\& Switch's local-first BeeKEM design (\emph{Keyhive}) \cite{zelenka2025beekem}
+tolerates concurrent updates by allowing tree nodes to hold temporary
+conflict key sets over a causal Directed Acyclic Graph (DAG). However,
+Keyhive targets desktop and cloud replicas with classical
+\texttt{X25519} keys, reliable streams, and unconstrained heap memory,
+and arbitrary asymmetric UAV splits require an explicit subtree coverage
+invariant during tree resolution so path secrets never leak across
+partitions.
+
+Second, post-quantum key encapsulation strains small broadcast frames.
+Because an adversary can record broadcast RF traffic today and decrypt
+classical \texttt{X25519} \cite{bernstein2006curve25519,rfc7748} key exchanges later on a
+quantum computer, long-lived mission confidentiality calls for hybrid
+encapsulation with NIST FIPS 203 \texttt{ML-KEM-512} \cite{nist_fips203}. Replacing
+32-byte elliptic-curve points with 800-byte \texttt{ML-KEM-512}
+encapsulation keys and 768-byte ciphertexts expands control traffic
+sharply; adding post-quantum signatures such as NIST FIPS 204
+\texttt{ML-DSA-44} (2,420 B signatures, 1,312 B public keys) \cite{nist_fips204}
+inflates frames further \cite{hashimoto2025cosmos}. On ESP-NOW v1 links, where each MAC
+frame carries at most 250 payload bytes and broadcast frames receive no
+link-layer acknowledgments \cite{espressif_espnow}, every extra public key or curve
+point translates directly into more fragments and higher drop
+probability.
+
+Third, microcontroller SRAM is tight and physically exposed. An
+\texttt{ESP32-D0WD-V3} provides 320 KiB of usable DRAM, 8 KiB of
+\texttt{RTC\_SLOW\_MEM}, and an 8 KiB FreeRTOS \texttt{loopTask} stack
+\cite{espressif_esp32_trm,espressif_memory}. A straightforward 16-UAV post-quantum BeeKEM port
+that pre-allocates four conflict slots per node
+(\texttt{31\ ×\ 4\ ×\ 800\ B\ =\ 99,200\ B} of \texttt{mlkem\_ek})
+alongside cached direct-path decapsulation keys
+(\texttt{4\ ×\ 4\ ×\ 1,632\ B\ =\ 26,112\ B} of \texttt{mlkem\_dk})
+takes 128,320 B (125.3 KiB) of DRAM, more than 60\% of the heap left
+after Wi-Fi/ESP-NOW bring-up, while leaving 26.1 KiB of contiguous
+plaintext lattice secret keys sitting in memory if a vehicle crashes and
+is recovered \cite{halderman2009lest}.
+
+In this paper, we design, implement, and benchmark PQ-BeeKEM on physical
+\texttt{ESP32-D0WD-V3} hardware, combining a partition-tolerant hybrid
+post-quantum conflict-tree protocol with a causal-keyed AEAD data plane
+(\texttt{Group\ SMEP-BK}, supporting ChaCha20-Poly1305
+\cite{bernstein2008chacha,bernstein2005poly1305,rfc8439} and AES-128-GCM \cite{daemen2002design,nist_fips197,mcgrew2004gcm,nist_sp800_38d}) and a ten-arena
+Zero-Idle-DK RAM seed vault.
+
+\subsection{Contributions and Scope}
+
+Our work makes four concrete contributions:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  \emph{Partition-Tolerant PQ-BeeKEM with Subtree Covered-Mask
+  Resolution and CRDT Revocation:} We adapt conflict-tree CGKA to
+  connectionless broadcast links with runtime-selectable
+  \texttt{PQ-Hybrid} (\texttt{ML-KEM-512\ +\ X25519\ +\ Ed25519}) and
+  \texttt{Classical} (\texttt{X25519\ +\ Ed25519}) modes. Combining
+  Lamport-stamped \cite{lamport1978time} causal parent hashes
+  (\texttt{OpId\ =\ SHA-256(BKO1\_body){[}0..16{]}}) with an exact
+  subtree covered-mask resolution rule
+  (\texttt{v.covered\_mask\ ==\ (target\_mask\ \&\ subtree\_leaf\_mask(x))})
+  and a monotonic CRDT OR-set \texttt{revoked\_mask} \cite{shapiro2011crdt} lets
+  2-way, 3-way, asymmetric, and interleaved sub-swarms rekey
+  independently while keeping pre-merge traffic unreadable across
+  sibling partitions. Revocations issued inside any partition persist
+  across all later causal merges, and reunited sub-swarms reconverge to
+  an identical SHA-256 \texttt{tree\_hash} in a single \(O(\log N)\)
+  broadcast merge authored directly on an ESP32 leaf (427.08 ms in
+  \texttt{PQ-Hybrid} and 325.76 ms in \texttt{Classical} for \(N=8\)).
+\item
+  \emph{Memory and Wire Co-Design for 320 KiB SRAM and 250-Byte Frames:}
+  Five optimizations shrink wire size and RAM footprint without reducing
+  cryptographic bit security: (i) dropping the unused root
+  \texttt{mlkem\_ek} saves 800 B on the wire and in heap per operation;
+  (ii) sharing one per-operation ephemeral \texttt{X25519} public key
+  \cite{rfc9180_hpke} removes \(32(m-1)\) B across \(m\) copath ciphertexts; (iii)
+  an 8-byte \texttt{"SC"} chunk header with an FNV-1a
+  \texttt{frame\_tag} leaves 242 payload bytes per 250-byte frame; (iv)
+  a four-state \texttt{EkKind} allocator (\texttt{EK\_NONE}, zero-copy
+  Flash \texttt{EK\_DROM\_800}, 32-B self-path \texttt{EK\_HASH\_32},
+  and sibling-only \texttt{EK\_HEAP\_800}) reduces active \(N=8\)
+  \texttt{PQ-Hybrid} tree RAM from 125.3 KiB to 6,972 B (6.81 KiB,
+  \(-94.5\%\); 2.53, 6.81, and 16.12 KiB at \(N = 4, 8, 16\)); and (v)
+  Zero-Idle-DK seed vaulting (\texttt{Esp32WhiteBoxVault}) \cite{chow2002white,ishai2003private} keeps only 32-byte path seeds masked across four physical
+  SRAM banks, expanding a 1,632-byte \texttt{mlkem\_dk} transiently on
+  the heap for roughly 4 ms during decapsulation before
+  \texttt{volatile}-wiping it.
+\item
+  \emph{Causal-Keyed MAVLink v2 Data Plane (\texttt{Group\ SMEP-BK},
+  \(+35\) B) and Dual-Transport Firmware:} Because disconnected
+  sub-swarms advancing independently would collide on integer MLS epoch
+  numbers, \texttt{Group\ SMEP-BK} tags data packets with a
+  content-addressed 32-bit \texttt{key\_id\ =\ OpId{[}0..4{]}} indexing
+  a 4-slot KeyVault ring, paired with collision-free per-sender 96-bit
+  nonces and post-AEAD RFC 6479 anti-replay bitmaps \cite{rfc6479}. We build
+  both a Wi-Fi UDP hardware-in-the-loop target enforcing \(\le 250\)-B
+  \texttt{"SC"} datagrams (23.5\% static RAM) and a native ESP-NOW
+  broadcast target (\texttt{FF:FF:FF:FF:FF:FF}, 23.9\% static RAM) with
+  promiscuous RSSI split/merge hysteresis and lowest-active-leaf merge
+  sponsorship.
+\item
+  \emph{Cross-Language Validation and On-Silicon Benchmarks:} We verify
+  bit-exact parity across 53 automated Rust tests (including OpenSSL
+  4.0.3 NIST FIPS 203 KATs, IND-CCA2 ciphertext-tamper checks, and
+  multi-partition backward-secrecy suites), 5 host C++17-to-Rust interop
+  tests against \texttt{beekem\_esp32.h}, live hardware tests
+  (\texttt{esp32\_hardware}, 2.95 s across both modes), and physical
+  \texttt{ESP32-D0WD-V3} campaigns covering \(N \in \{4, 8, 16\}\)
+  scaling, 20-cycle ESP32-authored split/merge runs, and 0\%--15\%
+  broadcast chunk loss.
+\end{enumerate}
+
+\section{Related Work and Architectural Comparison}
+
+\subsection{UAV Telemetry, Link-Layer, and Middleware Security}
+
+Early studies of MAVLink deployments cataloged passive eavesdropping,
+waypoint spoofing, and packet-replay attacks on unencrypted telemetry
+radios \cite{yaacoub2020security,javaid2012cyber,koubaa2019micro}, motivating symmetric payload
+encryption proposals such as MAVSec \cite{allouch2019securing}. At neighboring layers,
+IEEE 802.1AE MACsec protects wired Ethernet segments \cite{ieee8021ae_macsec}, while
+Secure ROS 2 (SROS 2) authenticates and encrypts DDS middleware traffic
+on Linux companion boards using X.509 certificates \cite{macenski2022robot}. Static or
+pairwise MAVLink wrappers, however, lack dynamic group forward secrecy
+and member revocation, whereas POSIX DDS stacks do not fit bare-metal or
+FreeRTOS flight/radio microcontrollers communicating over 250-byte
+unacknowledged broadcast frames.
+
+\subsection{MLS, Decentralized CGKA, and BeeKEM Conflict Trees}
+
+IETF MLS (RFC 9420 \cite{rfc9420_mls}, RFC 9750 \cite{rfc9750_mls_arch}) established \(O(\log N)\)
+TreeKEM group key management under a serialized commit stream. Follow-on
+work verified ratchet-tree integrity in TreeSync \cite{wallez2023treesync}, bounded
+post-compromise exposure from offline members in Quarantined-TreeKEM
+\cite{chevalier2024quarantined}, examined post-quantum application authentication in MLS
+\cite{hashimoto2025cosmos}, and measured amortized post-quantum combiners \cite{hale2025apq}. Within
+aerial and wireless testbeds, Dietz \emph{et al.} \cite{dietz2023swarm} showed how
+lost commits and temporary link splits stall standard MLS groups in
+drone swarms. Soler \emph{et al.} \cite{soler2026mls} profiled OpenMLS resource
+costs, Rochford \emph{et al.} \cite{rochford2026uas} reviewed cryptographic scaling
+limits for autonomous UAS, and Xue \emph{et al.} \cite{xue2026hide} introduced an
+asynchronous privacy-preserving UAV TreeKEM construction
+(\texttt{Hide\ in\ a\ Tree}) built on classical primitives and
+companion-class memory budgets.
+
+Decentralized CGKA constructions drop the central Delivery Service so
+peers can update keys concurrently. Weidner \emph{et al.}'s DCGKA
+\cite{weidner2021dcgka} operates over causal broadcast at the cost of \(O(N)\) state
+growth, while CoCoA \cite{alwen2022cocoa}, FREEK \cite{alwen2023freek}, and IETF draft DMLS
+\cite{kohbrok2025dmls} handle concurrent or forked commits using larger host-resident
+state graphs. Zelenka and Good's BeeKEM (\emph{Keyhive}) \cite{zelenka2025beekem} keeps
+the binary TreeKEM layout during partitions by letting internal nodes
+accumulate unordered conflict public keys that collapse back to
+\(O(\log N)\) when merged along a causal DAG. Still, Keyhive assumes
+classical \texttt{X25519} arithmetic, reliable document synchronization,
+and dynamic host heap allocation. Bringing conflict-tree CGKA to
+\texttt{ML-KEM-512} inside 320 KiB of microcontroller SRAM over 250-byte
+lossy broadcast links, with strict cross-partition backward secrecy
+under arbitrary asymmetric splits and zero idle plaintext lattice secret
+keys, is the specific problem PQ-BeeKEM addresses.
+
+\subsection{Post-Quantum Cryptography on Constrained Microcontrollers}
+
+On point-to-point transport links, KEMTLS \cite{schwabe2020kemtls} replaces TLS 1.3
+handshake signatures with KEM decapsulation. On ESP32 hardware,
+Espressif's \texttt{esp-pqc} component \cite{espressif_pqc} integrates
+\texttt{liboqs} for pairwise hybrid TLS 1.3 evaluation (noting that
+ESP32 lacks hardware key storage for large PQC keys), and Blanco-Romero
+\emph{et al.} \cite{blanco2026pqc} measured \texttt{wolfSSL} DTLS 1.3 with
+\texttt{ML-KEM-512} and \texttt{ML-DSA-44} over IP sockets. Those stacks
+secure 1-to-1 sessions rather than decentralized broadcast groups and
+keep private keys unmasked in contiguous RAM. Table I compares PQ-BeeKEM
+against prior UAV, MLS/CGKA, and embedded PQC designs.
+
+\begin{table*}[!t]
+\centering
+\caption{Architectural Comparison of UAV Telemetry Security, MLS/DCGKA
+Protocols, and Embedded PQC Systems}
+\label{tab:t1}
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llllll@{}}
+\toprule
+\textbf{Approach} & \textbf{Protected Boundary} & \textbf{Swarm Split \& Merge} & \textbf{PQC Confidentiality} & \textbf{\(\le 250\)-B Broadcast Support} & \textbf{Embedded Key-RAM Scope} \\
+\midrule
+Unsigned / Signed MAVLink v2 \cite{mavlink_serialization,mavlink_signing} & MAVLink framing & Static PSK (no split FS/BS) & None (CRC / SHA-256) & 1-frame stateless & Plaintext static secret \\
+MAVSec \cite{allouch2019securing} / MACsec \cite{ieee8021ae_macsec} / SROS 2 \cite{macenski2022robot} & MAVLink / LAN / DDS & Pairwise or static PKI & Classical only & LAN / RTPS MTU & Plaintext / POSIX OS RAM \\
+RFC 9420 MLS / OpenMLS \cite{rfc9420_mls,soler2026mls} & E2E group messaging & Breaks on concurrent split & Extensible (large tree) & Requires ordered stream & Plaintext heap (\textasciitilde MB) \\
+UAV MLS (Dietz \cite{dietz2023swarm}, Xue \cite{xue2026hide}) & Aerial swarm group & Loss study / async leader & Classical TreeKEM & Sim / IP datagrams & Companion RAM; unmasked \\
+DCGKA / CoCoA / FREEK / DMLS \cite{weidner2021dcgka,alwen2022cocoa,alwen2023freek,kohbrok2025dmls} & Decentralized CGKA & Fork/concurrent tolerant & Classical / theoretical & Large host messages & Host RAM; no MCU port \\
+Keyhive BeeKEM (Zelenka \& Good \cite{zelenka2025beekem}) & Local-first group DAG & Causal conflict-tree merge & Classical (\texttt{X25519}) & Reliable sync documents & Dynamic host heap; unmasked \\
+KEMTLS \cite{schwabe2020kemtls} / \texttt{esp-pqc} \cite{espressif_pqc} / DTLS \cite{blanco2026pqc} & Pairwise TLS/DTLS 1.3 & 1-to-1 session only & \texttt{ML-KEM} / \texttt{ML-DSA} & TCP/IP records & Plaintext RAM; no group \\
+\textbf{PQ-BeeKEM + SMEP-BK (this work)} & \textbf{Broadcast MAVLink + L2/L3} & \textbf{2/3-way Split + \(O(\log N)\) Merge + Strict BS} & \textbf{\texttt{ML-KEM-512\ +\ X25519} (\texttt{PQ-Hybrid})} & \textbf{8-B \texttt{"SC"} (\(\le 250\) B) + \(2\times\) Jitter + ESP-NOW} & \textbf{6.81 KiB Tree (\(-94.5\%\)) + 10-Arena Vault (0 B idle \texttt{dk})} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\section{System and Threat Model}
+
+\subsection{System and Dual-Transport Radio Model}
+
+We model a swarm of \(N \in \{2, 4, 8, 16\}\) UAVs provisioned offline
+before flight (\texttt{beekem\_keygen}). Every vehicle receives a fixed
+mission \texttt{group\_id}, the public swarm roster (32-byte
+\texttt{Ed25519} verifying keys \cite{bernstein2012ed25519,rfc8032}, 32-byte
+\texttt{X25519} leaf public keys \cite{rfc7748}, and 800-byte
+\texttt{ML-KEM-512} leaf encapsulation keys \cite{nist_fips203} pinned in zero-copy
+SPI Flash DROM), and only its own 32-byte private leaf and signing
+seeds. No peer private seed is ever placed on another drone. Because
+each leaf index \(i \in \{0,\dots,N-1\}\) is bound to a fixed
+\texttt{Ed25519} identity in DROM, spoofing a Wi-Fi MAC address or
+MAVLink \texttt{SYSID} does not allow one drone to impersonate another
+or re-enter under a fresh alias.
+
+To support repeatable packet-loss injection alongside standalone Layer-2
+broadcast deployment on the same \texttt{ESP32-D0WD-V3} SoC (dual-core
+Xtensa LX6 at 240 MHz, 320 KiB DRAM \cite{espressif_esp32_trm}), the firmware compiles in
+two transport configurations that share identical \texttt{PQ-BeeKEM},
+\texttt{Group\ SMEP-BK}, \texttt{"SC"} chunking, and \texttt{10-Arena}
+KeyVault code:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  \texttt{esp32dev} (\emph{Wi-Fi UDP \(\le 250\)-B Hardware-in-the-Loop
+  Testbench}): Communicates over 2.4 GHz IEEE 802.11n UDP between
+  physical \texttt{ESP32-D0WD-V3} \texttt{Leaf\ \#3} and the Rust
+  multi-UAV harness (\texttt{beekem\_eval} running sibling leaves
+  \texttt{\#0..N-1}), capping every UDP payload at 250 B to match
+  ESP-NOW v1 framing.
+\item
+  \texttt{esp32dev\_espnow} (\emph{Native ESP-NOW Layer-2 Broadcast}):
+  Sends connectionless IEEE 802.11 vendor action frames to the broadcast
+  MAC \texttt{FF:FF:FF:FF:FF:FF} (\texttt{esp\_now\_send} \cite{espressif_espnow}) and
+  attaches an \texttt{esp\_wifi\_set\_promiscuous\_rx\_cb} callback to
+  sample per-peer RSSI (in dBm) for autonomous split/merge hysteresis
+  without an access point or IP stack.
+\end{enumerate}
+
+\subsection{Adversaries and Security Assumptions}
+
+Our security model considers three adversary capabilities.
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\tightlist
+\item
+  \emph{Active Network and Harvest-Now-Decrypt-Later (HNDL) Adversary:}
+  Under a Dolev-Yao wireless channel \cite{dolevyau1983security}, an external attacker may
+  eavesdrop on all 2.4 GHz broadcasts, archive traffic for future
+  quantum decryption, drop or reorder packets, replay old frames, or
+  inject forged control (\texttt{BKO1}, \texttt{BKB1}, \texttt{BKQ1})
+  and data (\texttt{Group\ SMEP-BK}) messages. Hybrid
+  \texttt{ML-KEM-512} (IND-CCA2) \cite{nist_fips203} combined with \texttt{X25519}
+  \cite{rfc7748} protects recorded key exchanges against quantum recovery,
+  while 64-byte \texttt{Ed25519} signatures \cite{rfc8032} authenticate live
+  control operations without the 11-chunk fragmentation penalty of
+  2,420-byte \texttt{ML-DSA-44} signatures on 250-byte links \cite{nist_fips204,hashimoto2025cosmos}. Wideband RF jamming and battery-exhaustion floods fall
+  outside cryptographic scope.
+\item
+  \emph{Partitioned Sub-Swarms and Captured Nodes (Cross-Partition
+  Backward Secrecy and CRDT PCS):} When a swarm divides into disjoint
+  sub-swarms \(A\) and \(B\), members of \(A\) must not be able to
+  compute \(B\)'s pre-merge traffic keys or decrypt recorded pre-merge
+  frames \(M_B\) even after \(A\) and \(B\) reunite and run a causal
+  merge \texttt{Op\_M} to derive a shared key \(K(\mathrm{Op}_M)\) (and
+  symmetrically for \(B\) against \(M_A\)). If a drone \(r\) is
+  physically captured, setting its bit in \texttt{revoked\_mask}
+  (\texttt{revoked\_mask\ \textbar{}=\ (1\ \textless{}\textless{}\ r)})
+  locks \(r\) out of the local sub-swarm immediately
+  (\texttt{0}-operation post-compromise security), and CRDT OR-set
+  monotonicity preserves that exclusion across all later causal merges.
+\item
+  \emph{Single-Bank SRAM Readout Adversary:} If a recovered drone
+  undergoes partial memory inspection or automated scanning for
+  contiguous private keys in DRAM \cite{halderman2009lest}, the Zero-Idle-DK KeyVault
+  keeps zero bytes of idle plaintext 1,632-byte \texttt{ML-KEM-512}
+  decapsulation keys in DRAM and splits 32-byte seeds across four
+  physical memory regions (\texttt{DRAM\_SRAM2}, 32-bit
+  \texttt{IRAM\_SRAM0}, \texttt{SRAM1\_DMA}, and
+  \texttt{RTC\_SLOW\_MEM}). Software share scattering does not protect
+  against a simultaneous full-chip JTAG or DMA dump (which requires
+  burning ESP32 \texttt{JTAG\_DISABLE}, Flash Encryption, and Secure
+  Boot eFuses), nor against oscilloscope Differential Power/Computation
+  Analysis (DPA/DCA) or electromagnetic probing \cite{bos2016differential}.
+\end{enumerate}
+
+\section{Decentralized PQ-BeeKEM Protocol and Causal Framing Design}
+
+\subsection{Group SMEP-BK Causal Data Framing (+35 B) and Generic Envelope (+26 B)}
+
+Standard MLS data headers identify group keys by a 16-bit sequential
+\texttt{epoch} counter. In a split UAV swarm, sequential counters break:
+two sub-swarms branching independently from Genesis \texttt{Op\_0} both
+increment to step 1 under distinct keys, and two nodes sponsoring
+concurrent merges during reunification produce distinct valid keys at
+the same Lamport height.
+
+PQ-BeeKEM avoids counter collisions by tagging each data frame with a
+content-addressed 32-bit \texttt{key\_id} taken from the leading four
+bytes of the operation's SHA-256 digest
+(\texttt{key\_id\ =\ OpId{[}0..4{]}}). Fig. 1 shows the
+\texttt{Group\ SMEP-BK} MAVLink v2 frame (\(N + 47\) B total, adding 35
+B over unsigned MAVLink v2) alongside the generic L2/L3 caller-header
+envelope (\(+26\) B) and the 8-byte \texttt{"SC"} broadcast chunker.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.94\textwidth]{figures/beekem_frame_structure.pdf}
+\caption{Wire layouts of (a) the \texttt{Group\ SMEP-BK} MAVLink v2 frame
+(\(N+47\) B total; \(+35\) B over unsigned MAVLink v2, maximum payload
+\(N=220\) B), binding a 16-byte causal BeeKEM header
+(\texttt{group\_id}, content-addressed
+\texttt{key\_id\ =\ OpId{[}0..4{]}}, \texttt{flags\textbar{}cipher},
+\texttt{sender\_leaf}, \texttt{counter}) into 22 bytes of AAD and a
+per-sender 96-bit nonce; (b) the generic caller-header L2/L3 envelope
+(\(+26\) B); and (c) the 8-byte \texttt{"SC"} broadcast chunk header
+(242 B payload per chunk within ESP-NOW's 250-byte MTU).}
+\label{fig:beekem_frame_structure}
+\end{figure*}
+
+\texttt{Group\ SMEP-BK} wraps the 3-byte little-endian MAVLink
+\texttt{InnerMsgID} and \(N\)-byte payload \(P\) inside a MAVLink v2
+container (\texttt{STX\ =\ 0xFD}, incompatibility bit
+\texttt{INC\ =\ 0x80}, outer message ID \texttt{0x00FE00} \cite{mavlink_serialization})
+followed by a 16-byte BeeKEM header \(H_{\mathrm{BK},16\,\mathrm{B}}\)
+(\texttt{group\_id} 2 B BE, \texttt{key\_id} 4 B,
+\texttt{flags{[}7:4{]}\textbar{}cipher{[}3:0{]}} 1 B,
+\texttt{sender\_leaf} 1 B, and monotonic per-key \texttt{counter} \(C\)
+8 B BE). Six outer header bytes and \(H_{\mathrm{BK},16\,\mathrm{B}}\)
+form the 22-byte Additional Authenticated Data (AAD):
+
+\[
+A_{\mathrm{BK}} = \mathrm{STX} \parallel \mathrm{INC} \parallel \mathrm{CMP} \parallel \mathrm{SEQ} \parallel \mathrm{SYSID} \parallel \mathrm{COMPID} \parallel H_{\mathrm{BK}, 16\,\mathrm{B}}.
+\]
+
+From the root secret of causal head \(\mathrm{Op}\), HKDF-SHA256
+\cite{rfc5869} derives a 32-byte traffic key \(K_{\mathrm{Op}}\) and a 3-byte
+\texttt{KeySalt}. Embedding \texttt{sender\_leaf} into the 96-bit nonce
+prevents multi-sender counter collisions without adding wire bytes:
+
+\[
+\nu = \mathrm{KeySalt}_{3\,\mathrm{B}} \parallel \mathrm{sender\_leaf}_{1\,\mathrm{B}} \parallel C_{8\,\mathrm{B}},
+\]
+
+\[
+(X, T) = \mathrm{AEAD.Encrypt}(K_{\mathrm{Op}}, \nu, A_{\mathrm{BK}}, \mathrm{InnerMsgID} \parallel P).
+\]
+
+Each drone keeps a 4-slot causal traffic key ring in KeyVault
+\texttt{Arenas\ 0..3}, indexed by
+\texttt{(key\_id,\ KeySalt,\ SmepAntiReplay\_16)}. Out-of-order
+broadcast packets straddling key rotations or simultaneous double-merge
+branches therefore decrypt in 0 RTT. Per-sender 64-packet anti-replay
+bitmaps (RFC 6479 \cite{rfc6479}) run a read-only window check prior to AEAD
+decryption and advance state only after tag verification passes, so
+forged high-counter packets cannot shift a legitimate sender's window.
+For non-MAVLink L2/L3 traffic with caller header \(H\) (\(\le 54\) B on
+ESP32), \texttt{SecL2L3Frame} appends
+\texttt{2\ B\ SID\ +\ 8\ B\ Counter\ +\ 16\ B\ Tag} (\(+26\) B) under
+\(A_{\mathrm{generic}} = H \parallel \mathrm{SID} \parallel C\).
+
+\subsection{Causal Operation DAG, Conflict-Key Tree, and Exact Covered-Mask
+Resolution}
+
+PQ-BeeKEM places \(N \in \{2, 4, 8, 16\}\) swarm members at even indices
+\(2i\) of a left-balanced binary array tree with \(2N - 1 \le 31\) nodes
+and depth \(D = \log_2 N \le 4\) \cite{rfc9420_mls,zelenka2025beekem}. Instead of
+overwriting a single public key at each internal node, node \(x\) holds
+a bounded conflict set \(\mathcal{V}(x)\) of up to
+\texttt{MAX\_CONFLICT\_KEYS\ =\ 4} concurrent \texttt{NodeVersion}
+entries:
+
+\[
+v = \langle \mathrm{origin\_op}, \mathrm{lamport}, \mathrm{covered\_mask}, \mathrm{x25519\_pk}, \mathrm{EkStorage} \rangle.
+\]
+
+Key rotations, partition splits, permanent revocations, and merges all
+travel as self-contained signed \texttt{BKO1} operations over a causal
+DAG. Each operation is addressed by
+\(\mathrm{OpId} = \mathrm{SHA\text{-}256}(\mathrm{BKO1\_unsigned})[0..16]\)
+and lists \(k \in \{1..4\}\) parent \texttt{OpId}s, a Lamport clock
+\(L = 1 + \max_{p \in \mathrm{parents}} L(p)\) \cite{lamport1978time}, a temporary
+16-bit \texttt{absent\_mask} for unreachable peers, and a permanent CRDT
+OR-set \texttt{revoked\_mask} \cite{shapiro2011crdt}:
+
+\[
+\mathrm{revoked\_mask}(\mathrm{Op}) = \mathrm{local\_revoked} \;\cup\; \bigcup_{p \in \mathrm{parents}(\mathrm{Op})} \mathrm{revoked\_mask}(p).
+\]
+
+Because bitwise OR is associative, commutative, and idempotent, a
+compromised drone revoked in one partition stays excluded across every
+subsequent merge. Fig. 2 traces an 8-UAV swarm through split,
+independent rekeying, conflict-tree formation on re-encounter, and
+single-operation \(O(\log N)\) merge.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.94\textwidth]{figures/beekem_split_merge_flow.pdf}
+\caption{Four-stage PQ-BeeKEM split-and-merge lifecycle (\(N=8\)): (1)
+Unified swarm at \texttt{Op\_0}; (2) RF partition
+(\texttt{absent\_mask}) into independent Sub-Swarms \(A=\{0..3\}\)
+(\texttt{Op\_A}) and \(B=\{4..7\}\) (\texttt{Op\_B}), each rotating
+mission keys while retaining CRDT revocations; (3) Mid-air re-encounter
+(\texttt{BKB1} RSSI \(\ge -82\) dBm \(\times 3\) streak + \texttt{BKQ1}
+missing-parent sync), forming a 2-version conflict set at Root 7
+(\texttt{NO\_KEY} status 2 on foreign ops, preserving cross-partition
+backward secrecy); and (4) Single \(O(\log N)\) broadcast merge
+\texttt{Op\_M} (\texttt{parents\ =\ {[}Op\_A,\ Op\_B{]}}, 5,098 B / 22
+chunks in \texttt{PQ-Hybrid}, 427.1 ms on ESP32), collapsing conflicts
+to a unified key while keeping pre-merge \(M_A, M_B\) unreadable across
+partitions.}
+\label{fig:beekem_split_merge_flow}
+\end{figure*}
+
+\subsubsection{Exact Subtree Covered-Mask Resolution and Cross-Partition Backward
+Secrecy}
+
+Adapting conflict-key TreeKEM to asymmetric or multi-way partitions
+requires care during copath resolution. When author leaf \(a\) creates
+an operation for active target mask
+\(T = \mathrm{all\_leaves}(N) \setminus (\mathrm{absent\_mask} \cup \mathrm{revoked\_mask})\),
+each step \(p_d\) along \(a\)'s direct path must resolve copath sibling
+\(c_d\) into a minimal set of node versions covering
+\(T \cap \mathrm{Sub}(c_d)\), where \(\mathrm{Sub}(x)\) denotes the leaf
+bitmask of subtree \(x\).
+
+Testing only whether \(|\mathcal{V}(x)| = 1\) fails in two opposite
+ways. If an earlier partial-partition update installed a single version
+\(v \in \mathcal{V}(x)\) while omitting an absent leaf
+\(j \in \mathrm{Sub}(x)\) (\(j \notin v.\mathrm{covered\_mask}\)),
+encrypting a later merge's path secret to \(v\) leaves honest drone
+\(j\) unable to decapsulate (completeness failure). Conversely, if
+\(v.\mathrm{covered\_mask}\) still includes a foreign-partition or newly
+excluded leaf \(q \notin T\), encapsulating to \(v\) hands the new
+sub-swarm secret to \(q\) (backward/forward secrecy violation).
+PQ-BeeKEM therefore resolves \(x\) directly if and only if its single
+unconflicted version matches the required active subset of
+\(\mathrm{Sub}(x)\):
+
+\[
+\mathrm{resolve}(x, T) = \begin{cases} \emptyset, & \text{if } T \cap \mathrm{Sub}(x) = \emptyset, \\ \{(x, v)\}, & \text{if } |\mathcal{V}(x)| = 1 \text{ and } v.\mathrm{covered\_mask} = T \cap \mathrm{Sub}(x), \\ \{(\ell(x), v_\ell)\} \text{ or descend } \ell(x) \cup r(x), & \text{otherwise.} \end{cases}
+\]
+
+When applying \(\mathrm{Op}\), every direct-path node \(p_d\) records a
+version \(v^*\) with
+\(v^*.\mathrm{covered\_mask} = T \cap \mathrm{Sub}(p_d)\) and prunes all
+versions in \(\mathcal{V}(p_d)\) that are causal ancestors of
+\texttt{Op.parents} (evicting the oldest \texttt{(lamport,\ OpId)} entry
+if \(|\mathcal{V}(p_d)| > 4\)). Two properties follow directly:
+
+\begin{itemize}
+\tightlist
+\item
+  \emph{Split Isolation (\texttt{Op\_A} on \(T_A = \{0..3\}\),
+  \texttt{Op\_B} on \(T_B = \{4..7\}\)):} Because
+  \(T_A \cap \mathrm{Sub}(11) = \emptyset\), \texttt{Op\_A} emits zero
+  ciphertexts toward right-half subtree \texttt{Node\ 11}. When \(A\)
+  and \(B\) later meet and pull \texttt{Op\_A} and \texttt{Op\_B} via
+  \texttt{BKQ1}, drones in \(B\) verify \texttt{Op\_A}'s
+  \texttt{Ed25519} signature, insert its public versions into their
+  conflict sets---reaching an identical SHA-256 \texttt{tree\_hash}
+  across all 8 drones regardless of packet arrival order---and return
+  \texttt{NO\_KEY} (\texttt{status\ =\ 2}). Neither partition obtains
+  the other's pre-merge key.
+\item
+  \emph{Logarithmic Re-Merge (\texttt{Op\_M} with
+  \texttt{parents\ =\ {[}Op\_A,\ Op\_B{]}}, \(T_M = \{0..7\}\)):}
+  Sponsor \texttt{\#3} draws a fresh random \texttt{leaf\_secret} and
+  derives fresh path secrets
+  \texttt{ps\_0\ -\textgreater{}\ ps\_1\ -\textgreater{}\ ps\_2\ -\textgreater{}\ ps\_root}.
+  At copath \texttt{Node\ 11}, \texttt{Op\_B}'s version has
+  \(|\mathcal{V}(11)| = 1\) and
+  \(\mathrm{covered\_mask} = \{4..7\} = T_M \cap \mathrm{Sub}(11)\), so
+  \texttt{resolve} encrypts once to \texttt{Node\ 11} rather than
+  descending to four individual leaves, keeping merge size at
+  \(O(\log N)\) (3 ciphertexts at \(N=8\)). All 8 drones derive
+  \(K(\mathrm{Op}_M)\), while one-way HKDF derivation prevents members
+  of \(A\) from inverting \texttt{Op\_M} to recover \texttt{Op\_B}'s
+  pre-merge root secret.
+\end{itemize}
+
+\subsubsection{Broadcast Beacon Hysteresis (\texttt{BKB1}), DAG Pull (\texttt{BKQ1}),
+and Merge Sponsorship}
+
+To prevent brief multipath fades from triggering split/merge thrashing
+on raw radio links, each drone broadcasts a 1 Hz signed \texttt{BKB1}
+beacon (96--144 B, one unfragmented frame) carrying
+\texttt{(group\_id,\ sender\_leaf,\ lamport,\ n\_heads,\ frontier\_heads{[}1..4{]},\ tree\_hash{[}0..8{]},\ active\_mask,\ revoked\_mask)}
+and a 64-byte \texttt{Ed25519} signature. A peer is marked
+\texttt{absent} only after 4,000 ms without either \texttt{BKB1} beacons
+or \texttt{SMEP-BK} telemetry. Conversely, observing a foreign causal
+head in \texttt{BKB1} triggers a 24-byte \texttt{BKQ1} parent-sync
+request and merge eligibility only after three consecutive valid beacons
+from that peer measure at least \(-82\text{ dBm}\) RSSI. Once missing
+parents arrive and the local DAG frontier holds multiple heads, the
+active non-revoked member with the lowest leaf index broadcasts
+\texttt{Op\_M} immediately while the second-lowest waits 350 ms; this
+deterministic rule avoids election traffic, and the 4-slot
+\texttt{key\_id} ring absorbs rare two-sponsor races without dropping
+data frames.
+
+\subsection{Minimalist Post-Quantum Hybrid Wire Co-Design and 250-Byte Chunking}
+
+Lifting BeeKEM naively to \texttt{ML-KEM-512\ +\ X25519} wastes
+substantial airtime on 250-byte links. We trim the \texttt{BKO1} wire
+format (20-byte header:
+\texttt{"BKO1"\ \textbar{}\textbar{}\ group\_id\ \textbar{}\textbar{}\ mode\ \textbar{}\textbar{}\ op\_flags\ \textbar{}\textbar{}\ author\_leaf\ \textbar{}\textbar{}\ lamport\ \textbar{}\textbar{}\ absent\_mask\ \textbar{}\textbar{}\ revoked\_mask\ \textbar{}\textbar{}\ n\_parents\ \textbar{}\textbar{}\ n\_pks\ \textbar{}\textbar{}\ n\_cts})
+in three places:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  \emph{Omitting the Root \texttt{mlkem\_ek} (\(-800\) B Wire and Heap
+  per Op):} Copath resolution in binary TreeKEM addresses only strict
+  descendants of the root (\texttt{0..2N-2}); no operation ever
+  encapsulates a ciphertext to \texttt{root\_idx\ =\ 2N-2}. Skipping the
+  800-byte \texttt{mlkem\_ek} on the root direct-path entry (33 B root
+  record versus 833 B at lower levels) removes 800 B (more than three
+  ESP-NOW frames) from every \texttt{BKO1} operation at zero
+  cryptographic cost.
+\item
+  \emph{Sharing One Ephemeral \texttt{X25519} Key per Operation
+  (\(-32(m-1)\) B):} Instead of attaching a separate 32-byte ephemeral
+  \texttt{X25519} public key to each of the \(m\) copath ciphertexts,
+  the author generates one operation-wide ephemeral pair
+  \texttt{(op\_eph\_sk,\ op\_eph\_pk)} (serialized once as 32 B whenever
+  \texttt{n\_cts\ \textgreater{}\ 0}) and domain-separates each target
+  \texttt{(u,\ origin\_op{[}0..4{]})} inside an HPKE-style \cite{rfc9180_hpke}
+  hybrid combiner:
+
+  \[
+  \mathrm{ss}_{\mathrm{X},u} = \mathrm{X25519}(\mathrm{op\_eph\_sk}, v_u.\mathrm{x25519\_pk}), \quad (\mathrm{ct}_{\mathrm{PQ},u}, \mathrm{ss}_{\mathrm{PQ},u}) = \mathrm{ML\text{-}KEM\text{-}512.Encaps}(v_u.\mathrm{mlkem\_ek}),
+  \]
+
+  \[
+  M_u = \mathrm{HKDF\text{-}SHA256}\!\left(\mathrm{ss}_{\mathrm{X},u} \parallel \mathrm{ss}_{\mathrm{PQ},u},\; \text{"BEEKEM-WRAP"} \parallel u_{2\,\mathrm{B}} \parallel v_u.\mathrm{origin\_op}_{0..4}\right).
+  \]
+
+  Each copath ciphertext entry then occupies 806 B (\texttt{2\ B}
+  \texttt{node\_idx} + \texttt{4\ B} \texttt{target\_op\_prefix} +
+  \texttt{768\ B} \texttt{mlkem\_ct} + \texttt{32\ B} XOR-masked
+  \texttt{path\_secret}) in \texttt{PQ-Hybrid}, or 38 B in
+  \texttt{Classical}. At \(N = 8\) (\(D = 3\)), a full
+  \texttt{PQ-Hybrid} \texttt{BKO1} operation drops from 5,978 B (26
+  chunks) to 5,082 B (21 \texttt{"SC"} chunks), a 2-way split update
+  (\texttt{absent\ =\ 0x00F0}, 2 ciphertexts) takes 4,276 B (18 chunks),
+  and a \texttt{Classical} update takes 378 B (2 chunks).
+\item
+  \emph{8-Byte \texttt{"SC"} Chunker (242 B Payload/Frame) and Jittered
+  Broadcast:} Control frames larger than 250 B are split using an 8-byte
+  \texttt{"SC"} header
+  (\texttt{"SC"\ \textbar{}\textbar{}\ gid{[}2B{]}\ \textbar{}\textbar{}\ idx{[}1B{]}\ \textbar{}\textbar{}\ total{[}1B{]}\ \textbar{}\textbar{}\ last\_len{[}1B{]}\ \textbar{}\textbar{}\ frame\_tag{[}1B{]}}),
+  carrying 242 payload bytes per frame (4 B more per chunk than 12-byte
+  chunk headers). Receivers track up to 64 chunks (15,488 B) with a
+  64-bit \texttt{received\_mask} and reject cross-frame chunk splicing
+  via the 8-bit folded FNV-1a \texttt{frame\_tag}. Because broadcast
+  ESP-NOW frames have no MAC ACK, senders can transmit each control
+  burst \(R \in \{1, 2\}\) times with 12--25 ms random inter-burst
+  jitter, relying on \texttt{OpId} and chunk-bitmap deduplication at
+  receivers.
+\end{enumerate}
+
+\section{Minimalist Tree Storage and Ten-Arena Seed-Vaulted RAM Protection on
+ESP32}
+
+\subsection{Four-State \texttt{EkKind} Tree Compression and Zero-Idle-DK Seed
+Vaulting}
+
+Fitting post-quantum conflict sets into 320 KiB of ESP32 DRAM without
+blowing the 8 KiB \texttt{loopTask} stack requires tailoring how public
+and private lattice keys live in memory. Fig. 3 contrasts naive static
+PQ conflict-tree storage (128,320 B / 125.3 KiB) against the
+\texttt{EmbeddedBeeKem} layout in \texttt{beekem\_esp32.h} (6,972 B /
+6.81 KiB at \(N=8\), a 94.5\% SRAM reduction).
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.94\textwidth]{figures/beekem_memory_architecture.pdf}
+\caption{\texttt{PQ-BeeKEM} memory layout on \texttt{ESP32-D0WD-V3}
+(\(N=8\), \texttt{Leaf\ \#3}): replacing a 128,320 B (125.3 KiB) static
+PQ conflict-tree and \texttt{mlkem\_dk} cache with four \texttt{EkKind}
+storage classes (\texttt{EK\_NONE} at the root, zero-copy Flash
+\texttt{EK\_DROM\_800} at genesis peer leaves, 32-B SHA-256
+\texttt{EK\_HASH\_32} along the node's own direct path, and dynamic
+\texttt{EK\_HEAP\_800} only at active sibling copath targets) plus 128 B
+of vaulted path seeds (0 B idle \texttt{mlkem\_dk}), yielding 6,972 B
+(6.81 KiB) of active TreeRAM (\(-94.5\%\)).}
+\label{fig:beekem_memory_architecture}
+\end{figure*}
+
+Each \texttt{NodeVersion} tags its post-quantum key storage with one of
+four \texttt{EkKind} states while preserving bit-identical
+\texttt{tree\_hash} values with full Rust nodes:
+
+\begin{enumerate}
+\def\labelenumi{\arabic{enumi}.}
+\item
+  \texttt{EK\_NONE} (\emph{Tree Root, 0 B PQ Heap}): Because the root
+  carries no \texttt{mlkem\_ek}, root versions allocate no lattice
+  buffer.
+\item
+  \texttt{EK\_DROM\_800} (\emph{Genesis Peer Leaves, 0 B DRAM}): The 16
+  pre-provisioned 800-byte leaf encapsulation keys (12,800 B total) live
+  in \texttt{const} SPI Flash \texttt{.rodata} mapped through the ESP32
+  \texttt{DROM} cache \cite{espressif_memory}. Genesis leaf versions hold a
+  \texttt{const\ uint8\_t*} DROM pointer and allocate heap only when a
+  peer rotates its leaf key in flight.
+\item
+  \texttt{EK\_HASH\_32} (\emph{Own Leaf and Direct Path, 32 B Inline
+  vs.~800 B Heap}): In TreeKEM, peers encapsulate ciphertexts to
+  \emph{sibling} subtrees rather than to a receiver's own leaf or
+  direct-path ancestors; along its own path, the receiver only
+  decapsulates using its private seeds. A node therefore needs the
+  \texttt{mlkem\_ek} values along
+  \texttt{{[}my\_leaf,\ my\_direct\_path{]}} solely to compute the
+  bottom-up Merkle \texttt{tree\_hash}:
+
+  \[
+  H_{\mathrm{ver}}(v) = \mathrm{SHA\text{-}256}\!\left(v.\mathrm{origin\_op} \parallel v.\mathrm{lamport} \parallel v.\mathrm{covered\_mask} \parallel v.\mathrm{x25519\_pk} \parallel \mathrm{SHA\text{-}256}(v.\mathrm{mlkem\_ek})\right).
+  \]
+
+  Defining \(H_{\mathrm{ver}}(v)\) over
+  \(\mathrm{SHA\text{-}256}(v.\mathrm{mlkem\_ek})\) in both Rust and C++
+  lets the ESP32 hash its own-path \texttt{mlkem\_ek} once on creation
+  or receipt, store the 32-byte digest inline (\texttt{EK\_HASH\_32}),
+  and free the 800-byte key immediately, saving 768 B per level with no
+  change to \texttt{tree\_hash}.
+\item
+  \texttt{EK\_HEAP\_800} (\emph{Active Sibling Subtrees Only}): Dynamic
+  800-byte heap buffers (\texttt{new\ uint8\_t[800]}) are allocated
+  only for non-root sibling internal nodes and rotated peer leaves (4
+  nodes = 3,200 B in steady-state \(N=8\)), and are released via
+  \texttt{delete{[}{]}} as soon as a causal merge prunes dominated
+  conflict versions.
+\item
+  \emph{Zero-Idle-DK Seed Vaulting (\texttt{PqDecapsBuf} Transient
+  Heap):} Rather than keeping 1,632-byte \texttt{ML-KEM-512}
+  decapsulation keys in DRAM (26,112 B across four conflict slots), the
+  ESP32 seals only four 32-byte \texttt{level\_secrets{[}0..3{]}} (128 B
+  total) in KeyVault \texttt{Arenas\ 5..8}. When \texttt{process\_op} or
+  \texttt{create\_op} runs, one heap-allocated \texttt{PqDecapsBuf}
+  (\texttt{1,632\ B\ dk\ +\ 800\ B\ ek\ =\ 2,432\ B}) expands
+  \texttt{(d,\ z)\ =\ HKDF(path\_secret,\ "BEEKEM-MLKEM-DZ")} in
+  \textasciitilde4 ms, performs FIPS 203 decapsulation with IND-CCA2
+  implicit rejection \(K_{\mathrm{rej}} = H(z \parallel c)\) \cite{nist_fips203},
+  and is \texttt{volatile}-wiped and freed before the call returns.
+\end{enumerate}
+
+\subsection{Ten-Arena Physical Memory Scattering (\texttt{Esp32WhiteBoxVault})}
+
+Despite the legacy class name \texttt{Esp32WhiteBoxVault}, our vault is
+an experimental software key-masking and multi-bank share-scattering
+mechanism, not a formally side-channel-resistant white-box cipher
+\cite{chow2002white,bos2016differential}. Fig. 4 shows the ten-arena layout across the
+\texttt{ESP32-D0WD-V3} memory map.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.94\textwidth]{figures/esp32_key_protection.pdf}
+\caption{Ten-arena physical memory scattering and PQ-BeeKEM key lifecycle
+on \texttt{ESP32-D0WD-V3} (5,120 B per bank, 62.5\% of 8,192 B
+\texttt{RTC\_SLOW\_MEM}, 20,480 B total across four physical banks):
+\texttt{Arenas\ 0..3} hold the 4-slot causal \texttt{key\_id} traffic
+ring, \texttt{Arena\ 4} seals the \texttt{Ed25519} signing seed,
+\texttt{Arenas\ 5..8} seal direct-path \texttt{level\_secrets{[}0..3{]}}
+(0 B idle \texttt{mlkem\_dk}), and \texttt{Arena\ 9} holds auxiliary PQ
+seed state.}
+\label{fig:esp32_key_protection}
+\end{figure*}
+
+Every 32-bit secret word \(K[w]\) (\(w \in \{0,\dots,7\}\)) is XOR-split
+across four stored Boolean shares \cite{ishai2003private} and a runtime binding word
+\(S_{\mathrm{bind}}[w]\):
+
+\[
+K[w] = S_0[\pi(w)] \oplus S_1[\pi(w)] \oplus S_2[\pi(w)] \oplus S_3[\pi(w)] \oplus S_{\mathrm{bind}}[w].
+\]
+
+Each of the 10 arenas holds sixteen 32-byte slots per bank (512 B per
+arena; one live slot surrounded by 15 high-entropy chaff slots
+\cite{rivest1998chaffing}), placing 5,120 B in each of four distinct regions:
+\texttt{Bank\ 0} in \texttt{DRAM\_SRAM2}, \texttt{Bank\ 1} in 32-bit
+word-addressed \texttt{IRAM\_SRAM0} (where unaligned byte reads trap on
+Xtensa \cite{espressif_memory}), \texttt{Bank\ 2} in \texttt{SRAM1\_DMA} heap, and
+\texttt{Bank\ 3} in \texttt{RTC\_SLOW\_MEM} (62.5\% of 8,192 B, in the
+RTC power domain \cite{espressif_esp32_trm}). Every AEAD packet or \texttt{BKO1} seed
+extraction samples three fresh hardware TRNG words
+\(\Delta_0, \Delta_1, \Delta_2\) from \texttt{esp\_random()} \cite{espressif_rng},
+sets \(\Delta_3 = \Delta_0 \oplus \Delta_1 \oplus \Delta_2\) so
+\(\bigoplus_{j=0}^3 \Delta_j = 0\), hops to a new random slot, and
+overwrites the old slot with TRNG noise. AES-128 uses byte-masked
+S-Boxes whose mask propagates cleanly across \texttt{ShiftRows} and
+\texttt{MixColumns} \cite{daemen2002design,nist_fips197}, whereas ChaCha20-Poly1305 avoids
+table-lookup cache-timing leakage \cite{bernstein2005cache} and retains a 256-bit key
+against Grover search \cite{grover1996fast}, subject as always to strict nonce
+uniqueness \cite{nist_sp800_38d,joux2006authentication}.
+
+\section{Experimental Evaluation on Physical ESP32-D0WD-V3}
+
+\subsection{Experimental Testbed and Dual-Firmware Footprint}
+
+Table II lists the hardware setup, compiler versions, and compiled
+static RAM/Flash usage for both ESP32 firmware targets
+(\texttt{esp32dev} Wi-Fi UDP \(\le 250\)-B testbench and
+\texttt{esp32dev\_espnow} native ESP-NOW broadcast). All PQ-BeeKEM
+experiments ran on a physical \texttt{ESP32-D0WD-V3} board
+(\texttt{/dev/cu.usbserial-0001}, \texttt{192.168.122.66:14555}, MAC
+\texttt{40:22:D8:5D:47:18}), with raw measurements logged in
+\texttt{logs/beekem\_eval\_phase2\_pq.json} and
+\texttt{logs/beekem\_eval\_phase1.json} alongside our earlier AEAD
+baseline in \texttt{logs/smep\_v2\_validation\_manifest.json}.
+
+\begin{table*}[!t]
+\centering
+\caption{Experimental Testbed Hardware, Toolchains, and Compiled
+Dual-Transport \texttt{PQ-BeeKEM} Firmware Footprints}
+\label{tab:t2}
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Parameter} & \textbf{Embedded Swarm UAV Leaf (\texttt{Leaf\ \#3})} & \textbf{Swarm Evaluation Host (\texttt{Leaves\ \#0..N-1})} \\
+\midrule
+\textbf{Hardware Platform / SoC} & Espressif \texttt{ESP-WROOM-32} (\texttt{ESP32-D0WD-V3} rev 3.0) \cite{espressif_esp32_trm} & Apple Silicon Mac (\texttt{Apple\ M5}, \texttt{aarch64-apple-darwin}) \\
+\textbf{Carrier \& Interface} & \texttt{ESP32-DevKitC}; Silicon Labs \texttt{CP2102} UART (\texttt{/dev/cu.usbserial-0001}) & 16 GB unified RAM; macOS (\texttt{rustc\ 1.97.1}, Cargo \texttt{-\/-release}) \\
+\textbf{CPU \& Clock} & Dual-core 32-bit Xtensa LX6 @ 240 MHz & Single-core user-space Rust harness (\texttt{beekem\_eval}) \\
+\textbf{Compiler Toolchain} & PlatformIO \texttt{espressif32}, Arduino ESP32, Xtensa GCC \texttt{8.4.0+2021r2-patch5} & Pure Rust FIPS 203 \texttt{ML-KEM-512}, \texttt{ed25519-dalek} 2.2, \texttt{x25519-dalek} 2.0 \\
+\textbf{Firmware 1 (\texttt{esp32dev} UDP \(\le 250\) B)} & Static RAM: \textbf{76,944 / 327,680 B (23.5\%)}; Flash: \textbf{827,157 / 1,310,720 B (63.1\%)} & Live Wi-Fi UDP enforcing strict \(\le 250\)-B \texttt{"SC"} chunks \\
+\textbf{Firmware 2 (\texttt{esp32dev\_espnow} L2)} & Static RAM: \textbf{78,464 / 327,680 B (23.9\%)}; Flash: \textbf{823,601 / 1,310,720 B (62.8\%)} & Native \texttt{FF:FF:FF:FF:FF:FF} ESP-NOW + promiscuous RSSI hook \\
+\textbf{Vault \& Heap Headroom} & \texttt{RTC\_SLOW}: \textbf{5,120 / 8,192 B (62.5\%)}; Free Heap (\(N=4..16\) PQ): \textbf{198.8--207.8 KiB} & Boot Genesis Init (\(N=8\) \texttt{PQ-Hybrid} on silicon): \textbf{329.18 ms} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+Both dual-mode (\texttt{Classical} + \texttt{PQ-Hybrid}) images, which
+bundle pure C++ FIPS 203 \texttt{ML-KEM-512}, \texttt{X25519},
+\texttt{Ed25519}, \texttt{Group\ SMEP-BK} AEAD, the 10-arena KeyVault,
+and the 12,800-byte DROM \texttt{ML-KEM-512} roster, use under 24.0\% of
+static SRAM and 63.1\% of flash, leaving roughly 200 KiB of free heap
+during operation without stack pressure on the 8 KiB \texttt{loopTask}.
+
+\subsection{Data-Plane AEAD Microbenchmarks (Host and ESP32-D0WD-V3)}
+
+After a \texttt{BKO1} update installs a traffic key into KeyVault
+\texttt{Arenas\ 0..3}, per-frame \texttt{Group\ SMEP-BK} encryption and
+decryption execute purely symmetric AEAD. Tables III and IV report
+10,000-iteration host benchmarks on Apple Silicon and 500-iteration
+on-device \texttt{ESP32-D0WD-V3} timings (28-byte payload, timed via
+\texttt{esp\_timer\_get\_time()}, including KeyVault share
+reconstruction, TRNG slot hopping, and buffer zeroization).
+
+\begin{table*}[!t]
+\centering
+\caption{Rust Host AEAD Data-Plane Microbenchmarks (Apple Silicon
+macOS; 10,000 Iterations per Configuration)}
+\label{tab:t3}
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lclcccc@{}}
+\toprule
+\textbf{MAVLink Message} & \textbf{Payload (B)} & \textbf{Cipher Suite} & \textbf{Encapsulate (µs)} & \textbf{Decode (µs)} & \textbf{Combined (µs)} & \textbf{Loop Rate (iter/s)} \\
+\midrule
+\texttt{Heartbeat} (Msg 0) & 9 & ChaCha20-Poly1305 & 0.727 & 0.668 & 1.396 & 650,057 \\
+\texttt{Heartbeat} (Msg 0) & 9 & AES-128-GCM & 1.057 & 1.016 & 2.074 & 469,806 \\
+\texttt{Attitude} (Msg 30) & 28 & ChaCha20-Poly1305 & 0.723 & 0.680 & 1.403 & 640,741 \\
+\texttt{Attitude} (Msg 30) & 28 & AES-128-GCM & 1.241 & 1.190 & 2.430 & 403,086 \\
+\texttt{GlobalPosInt} (Msg 33) & 28 & ChaCha20-Poly1305 & 0.529 & 0.613 & 1.143 & 809,894 \\
+\texttt{GlobalPosInt} (Msg 33) & 28 & AES-128-GCM & 1.160 & 1.133 & 2.293 & 427,183 \\
+\texttt{CommandLong} (Msg 76) & 33 & ChaCha20-Poly1305 & 0.486 & 0.444 & 0.930 & 990,372 \\
+\texttt{CommandLong} (Msg 76) & 33 & AES-128-GCM & 1.347 & 1.321 & 2.668 & 367,680 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\begin{table*}[!t]
+\centering
+\caption{Physical \texttt{ESP32-D0WD-V3} AEAD Data-Plane
+Microbenchmarks (One Run of 500 Iterations per Configuration, 28-Byte
+Payload)}
+\label{tab:t4}
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Configuration} & \textbf{Encrypt (µs)} & \textbf{Decrypt (µs)} & \textbf{Combined (µs)} & \textbf{Derived Rate (pairs/s)} & \textbf{Encryption Speedup} \\
+\midrule
+Software AES-128-GCM & 660.4 & 661.4 & 1,321.7 & 757 & 1.00× \\
+Software AES-128-GCM with KeyVault & 666.8 & 667.6 & 1,334.4 & 749 & 0.99× \\
+AES-128-GCM with Hardware AES & 146.7 & 148.2 & 294.9 & 3,391 & 4.50× \\
+Software ChaCha20-Poly1305 & 61.6 & 62.4 & 123.9 & 8,069 & 10.72× \\
+ChaCha20-Poly1305 with KeyVault & 110.1 & 110.9 & 221.0 & 4,524 & 6.00× \\
+Generic L2/L3 Envelope + ChaCha20 + Vault & 112.5 & 113.5 & 226.0 & 4,426 & 5.87× \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+On \texttt{ESP32-D0WD-V3}, vaulted ChaCha20-Poly1305 encrypts a 28-byte
+attitude payload in 110.1 µs (4,524 encrypt/decrypt pairs/s, well above
+standard 50 Hz telemetry rates). It beats hardware-assisted AES-128-GCM
+(146.7 µs) because the ESP32 accelerates raw AES block rounds in silicon
+but still evaluates \(\mathrm{GF}(2^{128})\) \texttt{GHASH}
+multiplication in software \cite{espressif_esp32_trm}.
+
+\subsection{Campaign A: Classical vs.~PQ-Hybrid Swarm Scaling (\(N = 4, 8, 16\))}
+
+To measure how tree size and post-quantum encapsulation scale on
+silicon, \texttt{beekem\_eval} reconfigured the live
+\texttt{ESP32-D0WD-V3} across \(N \in \{4, 8, 16\}\) leaves in both
+\texttt{Classical} and \texttt{PQ-Hybrid} modes (\texttt{BKC0}) and ran
+20 consecutive over-the-air \texttt{BKO1} updates per point (120
+hardware operations total, all converging to bit-identical
+\texttt{tree\_hash} values). Table V lists active \texttt{TreeRAM}, free
+heap, \texttt{BKO1} wire size, stage-by-stage ESP32 CPU latency, and
+round-trip time (RTT).
+
+\begin{table*}[!t]
+\centering
+\caption{Physical \texttt{ESP32-D0WD-V3} Swarm Scaling: Minimalist
+\texttt{PQ-Hybrid} vs.~\texttt{Classical} BeeKEM (\(N = 4, 8, 16\); 20
+Live Ops/Config; 0 B Idle \texttt{mlkem\_dk})}
+\label{tab:t5}
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrccccc@{}}
+\toprule
+\textbf{Mode \& Swarm Size (\(2N-1\) Nodes)} & \textbf{Active \texttt{TreeRAM} (B)} & \textbf{PQ \texttt{mlkem\_ek} Heap (B)} & \textbf{Free Heap (B)} & \textbf{\texttt{BKO1} Wire (\(\le 250\)-B \texttt{"SC"} Chunks)} & \textbf{\texttt{Ed25519} Verify (ms)} & \textbf{KEM + Path Derive (ms)} & \textbf{Total ESP32 CPU (ms, Mean ± SD)} & \textbf{OTA RTT (ms, Mean ± SD / p50)} \\
+\midrule
+\texttt{Classical} \(N=4\) (7) & 1,724 (1.68 KiB) & 0 & 208,828 & 307 B (2 ch) & \(97.10 \pm 1.33\) & \(97.81 \pm 0.03\) & \(197.47 \pm 1.34\) & \(222.77 \pm 26.74\) / 212.6 \\
+\texttt{Classical} \(N=8\) (15) & 3,676 (3.59 KiB) & 0 & 208,828 & 378 B (2 ch) & \(97.02 \pm 1.49\) & \(130.38 \pm 0.02\) & \(231.11 \pm 1.49\) & \(256.40 \pm 30.74\) / 245.6 \\
+\texttt{Classical} \(N=16\) (31) & 7,580 (7.40 KiB) & 0 & 208,828 & 449 B (2 ch) & \(96.86 \pm 1.07\) & \(162.97 \pm 0.02\) & \(265.15 \pm 1.07\) & \(288.63 \pm 20.56\) / 280.7 \\
+\textbf{\texttt{PQ-Hybrid} \(N=4\) (7)} & \textbf{2,588 (2.53 KiB)} & \textbf{864} & \textbf{207,828} & \textbf{3,443 B (15 ch)} & \textbf{\(97.75 \pm 1.38\)} & \textbf{\(130.44 \pm 0.01\)} & \textbf{\(233.76 \pm 1.37\) (+18.4\%)} & \textbf{\(287.60 \pm 12.19\) / 284.2} \\
+\textbf{\texttt{PQ-Hybrid} \(N=8\) (15)} & \textbf{6,972 (6.81 KiB)} & \textbf{3,296} & \textbf{205,332} & \textbf{5,082 B (21 ch)} & \textbf{\(98.45 \pm 1.15\)} & \textbf{\(178.18 \pm 0.09\)} & \textbf{\(287.12 \pm 1.16\) (+24.2\%)} & \textbf{\(364.17 \pm 23.20\) / 356.5} \\
+\textbf{\texttt{PQ-Hybrid} \(N=16\) (31)} & \textbf{16,508 (16.12 KiB)} & \textbf{8,928} & \textbf{198,764} & \textbf{6,721 B (28 ch)} & \textbf{\(99.50 \pm 1.18\)} & \textbf{\(225.93 \pm 0.05\)} & \textbf{\(344.74 \pm 1.18\) (+30.0\%)} & \textbf{\(453.43 \pm 29.77\) / 437.2} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+Enabling \texttt{ML-KEM-512} atop \texttt{Classical} BeeKEM adds 36.3 ms
+of ESP32 compute at \(N=4\) (+18.4\%), 56.0 ms at \(N=8\) (+24.2\%), and
+79.6 ms at \(N=16\) (+30.0\%), with standard deviations below 1.4 ms
+across all configurations. This modest gap reflects the underlying
+arithmetic on a 240 MHz 32-bit Xtensa core: number-theoretic transform
+(NTT) operations over \(\mathbb{Z}_{3329}[X]/(X^{256}+1)\) fit natively
+in 32-bit integer registers (\textasciitilde15 ms per level key
+derivation/decapsulation), whereas 255-bit \texttt{X25519} scalar
+multiplication costs \textasciitilde32.6 ms per step.
+
+Memory telemetry on the device confirms the expected \texttt{EkKind}
+savings. At \(N=8\), active \texttt{PQ-Hybrid} \texttt{TreeRAM} totals
+6,972 B (6.81 KiB), with dynamic \texttt{mlkem\_ek} heap
+(\texttt{PQ\_EK}) accounting for 3,296 B (\texttt{4\ ×\ 800\ B} sibling
+internal nodes plus \texttt{3\ ×\ 32\ B} self-path SHA-256 digests, 0 B
+at Root 7, and 0 B of DRAM for DROM peer leaves). At \(N=16\),
+\texttt{TreeRAM} reaches 16,508 B (16.12 KiB) while 198,764 B (194.1
+KiB) of free heap remain available and idle DRAM still holds 0 B of
+plaintext \texttt{mlkem\_dk}. On the wire, quadrupling swarm size from
+\(N=4\) to \(N=16\) increases \texttt{Classical} \texttt{BKO1} messages
+from 307 B to 449 B (still fitting in two 250-byte \texttt{"SC"} chunks)
+and grows \texttt{PQ-Hybrid} updates logarithmically from 3,443 B (15
+chunks) to 6,721 B (28 chunks).
+
+\subsection{Campaigns B and C: Partition Split/Merge, Backward Secrecy, and 250-Byte
+Broadcast Loss Resilience}
+
+Campaign B tested full 2-way partition splits, independent sub-swarm
+rekeying, cross-partition backward secrecy, conflict-tree
+synchronization, and ESP32-authored causal merges (\texttt{BKC1}) on
+physical hardware (\(N=8\), Sub-Swarm \(A = \{0..3\}\) containing
+physical ESP32 \texttt{Leaf\ \#3} and Sub-Swarm \(B = \{4..7\}\), 20
+split-merge cycles per mode). In each cycle, \(A\) split away
+(\texttt{absent\ =\ 0x00F0}, 4,276 B / 18 chunks in \texttt{PQ-Hybrid})
+and exchanged encrypted MAVLink messages \(M_A\), while \(B\)
+concurrently split (\texttt{absent\ =\ 0x000F}) and exchanged messages
+\(M_B\). Upon simulated re-encounter, ESP32 \texttt{Leaf\ \#3} loaded
+\(B\)'s foreign split operation into its conflict tree
+(\texttt{status\ =\ NO\_KEY}), then generated, hybrid-encapsulated,
+\texttt{Ed25519}-signed, and chunk-transmitted the 2-parent merge
+\texttt{Op\_M} (\texttt{parents\ =\ {[}Op\_A,\ Op\_B{]}}) directly from
+its 240 MHz MCU. All eight leaves subsequently checked
+\texttt{tree\_hash} agreement and tested whether pre-merge ciphertexts
+\(M_A\) or \(M_B\) could be decrypted across partitions. Table VI
+reports the outcomes.
+
+\begin{table*}[!t]
+\centering
+\caption{Physical \texttt{ESP32-D0WD-V3} 2-Way Swarm Split,
+Cross-Partition Backward Secrecy, and ESP32-Authored Merge (\(N = 8\);
+20 Cycles/Mode)}
+\label{tab:t6}
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+\textbf{Cryptographic Mode} & \textbf{Split \texttt{BKO1} Wire} & \textbf{ESP32-Authored Merge \texttt{Op\_M} Wire} & \textbf{Cross-Partition Backward Secrecy (\(A \not\leftrightarrow B\) Pre-Merge)} & \textbf{Post-Merge Convergence (1 Head, Bit-Exact \texttt{tree\_hash})} & \textbf{ESP32 Create Merge CPU (Mean ± SD / p50)} \\
+\midrule
+\texttt{Classical} (\texttt{X25519\ +\ Ed25519}) & 340 B (2 ch) & 394 B (2 ch) & \textbf{20 / 20 (100.0\%)} & \textbf{20 / 20 (100.0\%)} & \textbf{\(325.76 \pm 0.02\) ms} / 325.8 ms \\
+\textbf{\texttt{PQ-Hybrid} (\texttt{ML-KEM-512\ +\ X25519})} & \textbf{4,276 B (18 ch)} & \textbf{5,098 B (22 ch)} & \textbf{20 / 20 (100.0\%)} & \textbf{20 / 20 (100.0\%)} & \textbf{\(427.08 \pm 0.13\) ms} / 427.0 ms \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+Authoring a 2-parent post-quantum merge \texttt{Op\_M} on the
+ESP32---unsealing KeyVault seeds, deriving three direct-path
+\texttt{ML-KEM-512\ +\ X25519} keypairs, encapsulating three hybrid
+ciphertexts to unconflicted copath subtrees (\texttt{Node\ 11},
+\texttt{Node\ 1}, \texttt{Leaf\ \#2}), signing with \texttt{Ed25519}
+(\texttt{Arena\ 4}), and freeing dominated conflict versions---takes
+\(427.08 \pm 0.13\) ms (101.3 ms above \texttt{Classical}'s 325.76 ms).
+All 40 hardware cycles preserved cross-partition backward secrecy and
+converged to a single causal head.
+
+Campaign C evaluated unacknowledged broadcast delivery of \(N=8\)
+\texttt{BKO1} updates under 0\%, 5\%, 10\%, and 15\% independent
+per-chunk (\(\le 250\) B) drop rates (15 runs per point), comparing a
+single blind transmission (\texttt{1×\ TX}) against two jittered
+broadcast bursts (\texttt{2×\ Jittered\ TX}, deduplicated by
+\texttt{OpId} and chunk bitmap on the ESP32). Fig. 5 plots the combined
+results from Campaigns A--C, and Table VII gives the delivery rates.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.94\textwidth]{figures/beekem_eval.pdf}
+\caption{Physical \texttt{ESP32-D0WD-V3} (240 MHz) evaluation
+(\texttt{logs/beekem\_eval\_phase2\_pq.json} and
+\texttt{logs/beekem\_eval\_phase1.json}). (a) Swarm scaling
+(\(N \in \{4, 8, 16\}\), \(n=20\) ops/pt) showing stacked
+\texttt{Classical} and \texttt{PQ-Hybrid} CPU (\texttt{Ed25519} Verify +
+KEM/Path) and mean OTA RTT. (b) Active \texttt{TreeRAM} (1.68--7.40 KiB
+\texttt{Classical}; 2.53--16.12 KiB \texttt{PQ-Hybrid}, \(-94.5\%\) at
+\(N=8\) relative to 125.3 KiB naive static PQ, 0 B idle
+\texttt{mlkem\_dk}) and ESP32-authored 2-way merge latency (325.8 ms
+vs.~427.1 ms, 20/20 backward secrecy). (c) Unacknowledged \(\le 250\)-B
+broadcast delivery rate under 0\%--15\% per-chunk loss (\(N=8\), 15
+runs/pt) for \(1\times\) vs.~\(2\times\) jittered broadcast.}
+\label{fig:beekem_eval}
+\end{figure*}
+
+\begin{table*}[!t]
+\centering
+\caption{Physical \texttt{ESP32-D0WD-V3} \(\le 250\)-Byte Broadcast
+Chunk-Loss Resilience (\(N = 8\); 15 Runs/Point; Unacknowledged
+Broadcast)}
+\label{tab:t7}
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}ccccc@{}}
+\toprule
+\textbf{Per-Chunk Drop Rate \(p\)} & \textbf{\texttt{Classical} \texttt{BKO1} (378 B, 2 Chunks) --- \texttt{1×\ TX}} & \textbf{\texttt{Classical} \texttt{BKO1} (2 Chunks) --- \textbf{\texttt{2×\ Jittered\ TX}}} & \textbf{\texttt{PQ-Hybrid} \texttt{BKO1} (5,082 B, 21 Chunks) --- \texttt{1×\ TX}} & \textbf{\texttt{PQ-Hybrid} \texttt{BKO1} (21 Chunks) --- \textbf{\texttt{2×\ Jittered\ TX}}} \\
+\midrule
+\textbf{0\%} & 100.0\% (15 / 15) & \textbf{100.0\% (15 / 15)} & 100.0\% (15 / 15) & \textbf{100.0\% (15 / 15)} \\
+\textbf{5\%} & 100.0\% (15 / 15) & \textbf{100.0\% (15 / 15)} & 40.0\% (6 / 15) & \textbf{100.0\% (15 / 15)} \\
+\textbf{10\%} & 46.7\% (7 / 15) & \textbf{100.0\% (15 / 15)} & 0.0\% (0 / 15) & \textbf{53.3\% (8 / 15)} \\
+\textbf{15\%} & 86.7\% (13 / 15) & \textbf{100.0\% (15 / 15)} & 0.0\% (0 / 15) & \textbf{60.0\% (9 / 15)} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+Because a \(k\)-chunk unacknowledged broadcast arrives intact across
+\(R\) independent bursts with probability \((1 - p^R)^k\), repeating a
+2-chunk \texttt{Classical} update twice keeps delivery at 100.0\%
+(60/60) across the entire 0\%--15\% loss sweep. For 21-chunk
+\texttt{PQ-Hybrid} updates at 5\% loss, \texttt{2×} jittered
+transmission raises single-round completion from 40.0\% (analytical
+\((0.95)^{21} \approx 34.1\%\)) to 100.0\% (15/15; analytical
+\((1 - 0.05^2)^{21} \approx 94.9\%\)). Once per-chunk drop rates reach
+10\%--15\%, single-burst \texttt{PQ-Hybrid} fails (\texttt{0/15}), while
+\texttt{2×} jittered transmission delivers 53.3\%--60.0\% in one round
+and relies on the next 1 Hz \texttt{BKB1} / \texttt{BKQ1} pull to
+recover stragglers. Heavy-loss channels therefore motivate either
+selective 64-bit chunk NACK bitmaps or ESP-NOW v2's 1,470-byte MTU,
+which packs a 5,082-byte \texttt{PQ-Hybrid} operation into 4 frames
+instead of 21.
+
+\subsection{Cross-Platform Validation and Limitations}
+
+We check protocol and cryptographic correctness through 53 automated
+Rust unit and integration tests (\texttt{tests/beekem\_tests.rs} 10/10
+plus workspace 43/43, covering OpenSSL 4.0.3 FIPS 203 KATs, IND-CCA2
+tampered-ciphertext rejection, 2-way/3-way/asymmetric/interleaved
+split-merge backward secrecy, CRDT revocation persistence, out-of-order
+causal delivery, double-merge races, and \texttt{"SC"} chunk
+loss/duplication), 5 host C++17-to-Rust interop suites
+(\texttt{scripts/test\_cpp\_interop.sh} compiling
+\texttt{beekem\_esp32.h} and \texttt{esp32\_whitebox\_vault.h} directly
+against Rust for \texttt{Classical} and \texttt{PQ-Hybrid}
+\(N \in \{4, 8, 16\}\)), and live hardware integration tests
+(\texttt{tests/esp32\_hardware.rs}, completing both modes on
+\texttt{ESP32-D0WD-V3} in 2.95 s).
+
+Several practical constraints bound our current prototype. First,
+although the native \texttt{esp32dev\_espnow} broadcast firmware
+(\texttt{FF:FF:FF:FF:FF:FF} + promiscuous RSSI hook) compiles cleanly at
+23.9\% static RAM and 62.8\% flash, Campaigns A--C ran over 2.4 GHz
+Wi-Fi UDP (\texttt{esp32dev}, enforcing \(\le 250\)-B \texttt{"SC"}
+chunks) between the Rust multi-drone harness and a single physical
+\texttt{ESP32-D0WD-V3} board; outdoor flight tests across four or more
+ESP-NOW quadrotors remain to be conducted. Second, \texttt{PQ-Hybrid}
+pairs post-quantum \texttt{ML-KEM-512\ +\ X25519} confidentiality
+against HNDL recording with classical 64-byte \texttt{Ed25519}
+signatures so control messages avoid the 11-chunk overhead of 2,420-byte
+\texttt{ML-DSA-44} signatures on 250-byte frames \cite{nist_fips204,hashimoto2025cosmos}.
+Third, without chunk-level selective NACKs, losing the same chunk across
+both jittered bursts at \(\ge 10\%\) packet loss falls back to a
+full-operation \texttt{BKQ1} pull. Fourth, our covered-mask resolution
+invariant is specified analytically and property-tested across multi-way
+splits, but we have not yet mechanized a symbolic proof in Tamarin or
+ProVerif, nor have we added quorum-signed revocation rules to stop a
+compromised insider from abusing \texttt{revoked\_mask} against honest
+peers. Finally, we did not run oscilloscope DPA/DCA or electromagnetic
+side-channel measurements \cite{bos2016differential}, and Table IV reflects one
+500-iteration on-board AEAD run.
+
+\section{Deployment Requirements and Future Work}
+
+Deploying PQ-BeeKEM on operational vehicles requires enabling ESP32
+hardware Flash Encryption (AES-XTS), Secure Boot v2, and
+\texttt{JTAG\_DISABLE} eFuses so physical access to flash or debug pins
+cannot expose the 64-byte boot seeds (\texttt{Ed25519} +
+\texttt{leaf\_seed}) or dump all four SRAM and RTC banks at once.
+Production firmware must also persist Lamport clocks and per-key packet
+counters in encrypted NVS across brownout resets, and enforce a table
+mapping \texttt{sender\_leaf} to allowed MAVLink \texttt{SYSID} values.
+
+Next steps for this system include: (i) adding a 16-byte selective
+chunk-bitmap NACK (\texttt{BKN1}) so receivers missing one of 21
+\texttt{PQ-Hybrid} chunks request only that 250-byte fragment rather
+than pulling all 5,082 B; (ii) evaluating multi-board ESP-NOW v2
+(1,470-byte MTU) on \texttt{ESP32-S3} and \texttt{ESP32-C6} radios,
+which reduces \texttt{PQ-Hybrid} merges from 22 chunks to 4 frames and
+makes optional \texttt{ML-DSA-44} authentication practical \cite{nist_fips204,hale2025apq}; (iii) gating permanent CRDT \texttt{revoked\_mask} bits behind
+\(t\)-of-\(m\) sub-swarm witness signatures so a single compromised
+drone cannot unilaterally ban honest teammates; and (iv) formalizing the
+covered-mask backward-secrecy argument in Tamarin.
+
+\section{Conclusion}
+
+We have presented PQ-BeeKEM, a partition-tolerant post-quantum
+continuous group key agreement protocol
+(\texttt{ML-KEM-512\ +\ X25519\ +\ Ed25519} and \texttt{Classical}
+modes) integrated with causal-keyed MAVLink v2 AEAD framing
+(\texttt{Group\ SMEP-BK}, \(+35\) B; generic L2/L3 envelope, \(+26\) B)
+and a ten-arena Zero-Idle-DK RAM vault for \(\le 250\)-byte broadcast
+UAV swarms on \texttt{ESP32-D0WD-V3}. Maintaining conflict-key sets over
+a causal operation DAG, governed by an exact subtree covered-mask
+resolution rule and a monotonic CRDT revocation mask, allows
+disconnected sub-swarms to rotate keys independently, maintain
+cross-partition backward secrecy, and reunite in one \(O(\log N)\)
+broadcast merge. Combining rootless \texttt{mlkem\_ek} omission (800 B
+saved per op), a shared per-operation ephemeral \texttt{X25519} key,
+8-byte \texttt{"SC"} chunking, four-state \texttt{EkKind} node storage
+(zero-copy Flash DROM leaves and 32-byte self-path SHA-256 digests), and
+ten-arena seed vaulting lowers active \(N=8\) PQ tree SRAM by 94.5\%
+(from 125.3 KiB to 6.81 KiB) while leaving 0 B of idle plaintext
+\texttt{mlkem\_dk} in DRAM. Physical \texttt{ESP32-D0WD-V3} measurements
+show an 18.4\%--30.0\% post-quantum CPU cost (233.8--344.7 ms across
+\(N=4..16\)), 427.1 ms ESP32-authored 2-way PQ merges with 20/20
+convergence and backward secrecy, and 100\% delivery at 5\% chunk loss
+under \(2\times\) jittered broadcast.
+
+\section*{Data and Code Availability}
+
+Physical \texttt{ESP32-D0WD-V3} evaluation datasets
+(\texttt{logs/beekem\_eval\_phase2\_pq.json},
+\texttt{logs/beekem\_eval\_phase1.json},
+\texttt{logs/smep\_v2\_validation\_manifest.json}), Rust protocol and
+evaluation sources (\texttt{src/crypto/beekem.rs},
+\texttt{src/crypto/ml\_kem.rs}, \texttt{src/bin/beekem\_eval.rs},
+\texttt{src/bin/beekem\_keygen.rs}), dual-transport ESP32 C++ firmware
+(\texttt{esp32\_mavlink/include/beekem\_esp32.h},
+\texttt{esp32\_mavlink/include/esp32\_whitebox\_vault.h},
+\texttt{esp32\_mavlink/src/main.cpp}), and cross-language test suites
+(\texttt{tests/beekem\_tests.rs}, \texttt{tests/cpp\_interop.rs},
+\texttt{tests/esp32\_hardware.rs}) are maintained in the project
+repository. Public archival URL and permanent DOI: \needinfo{}.
+
+\section*{Acknowledgment}
+
+The authors thank \needinfo{} for laboratory support and technical
+discussions. Funding agency and grant number: \needinfo{}.
+
+\section*{Author Contributions and Conflicts of Interest}
+
+\textbf{Author Contributions (CRediT):} Conceptualization, \needinfo{};
+methodology, \needinfo{}; software and embedded firmware, \needinfo{};
+validation and hardware experiments, \needinfo{}; writing---original
+draft, \needinfo{}; writing---review and editing, \needinfo{}; supervision
+and funding acquisition, \needinfo{}.
+
+\textbf{Conflicts of Interest:} The authors declare \needinfo{}
+\emph{(e.g., no conflict of interest)}.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

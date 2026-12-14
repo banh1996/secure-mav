@@ -1,0 +1,78 @@
+% Clean IEEEtran Two-Column LaTeX Manuscript
+% Compiles directly in VS Code (LaTeX Workshop / TeX Live) and Overleaf
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\DeclareUnicodeCharacter{00B1}{\ensuremath{\pm}}
+\DeclareUnicodeCharacter{00B5}{\ensuremath{\mu}}
+\DeclareUnicodeCharacter{00B7}{\ensuremath{\cdot}}
+\DeclareUnicodeCharacter{00D7}{\ensuremath{\times}}
+\DeclareUnicodeCharacter{2013}{--}
+\DeclareUnicodeCharacter{2014}{---}
+\DeclareUnicodeCharacter{2192}{\ensuremath{\rightarrow}}
+\DeclareUnicodeCharacter{2194}{\ensuremath{\leftrightarrow}}
+\DeclareUnicodeCharacter{2212}{\ensuremath{-}}
+\DeclareUnicodeCharacter{2264}{\ensuremath{\le}}
+\DeclareUnicodeCharacter{2265}{\ensuremath{\ge}}
+\providecommand{\tightlist}{\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
+
+% Highlight unresolved NEED_INFO placeholders during pre-submission review
+\newcommand{\needinfo}{\textbf{\colorbox{yellow!35}{\textcolor{red!75!black}{NEED\_INFO}}}}
+
+$if(ieee_journal_header)$
+\markboth{$ieee_journal_header$}{$title$}
+$endif$
+
+$if(ieee_pubid)$
+\IEEEpubid{\makebox[\columnwidth]{$ieee_pubid$ \hfill} \hspace{\columnsep}\makebox[\columnwidth]{ }}
+$endif$
+
+\begin{document}
+
+\title{$title$}
+
+\author{
+  \IEEEauthorblockN{$ieee_LeadAuthorName$, \IEEEmembership{$ieee_LeadAuthorMembership$}, and $ieee_CoAuthors$}
+  \IEEEauthorblockA{
+    $ieee_Department$\\
+    $ieee_Institution$, $ieee_Location$\\
+    $ieee_Emails$
+  }
+  \thanks{$ieee_ThanksFunding$}
+  \thanks{$ieee_ThanksAuthors$}
+  \thanks{$ieee_ThanksDOI$}
+}
+
+\maketitle
+\IEEEpubidadjcol
+
+$if(abstract)$
+\begin{abstract}
+$abstract$
+\end{abstract}
+$endif$
+
+$if(keywords_line)$
+\begin{IEEEkeywords}
+$keywords_line$
+\end{IEEEkeywords}
+$endif$
+
+$body$
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

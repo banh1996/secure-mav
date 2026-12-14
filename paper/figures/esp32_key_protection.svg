@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 1040 660" role="img" aria-labelledby="t4 d4">
+  <title id="t4">ESP32-D0WD-V3 10-Arena Physical Memory Scattering and PQ-BeeKEM Key Lifecycle</title>
+  <desc id="d4">Physical memory protection diagram for PQ-BeeKEM on ESP32-D0WD-V3 showing how 10 KeyVault arenas (Arenas 0-3 4-slot causal root traffic key ring, Arena 4 Ed25519 signing seed, Arenas 5-8 seed-vaulted BeeKEM direct-path secrets, Arena 9 auxiliary PQ seed) are scattered across DRAM, 32-bit IRAM, SRAM1 DMA, and RTC_SLOW (5,120 B per bank).</desc>
+  <defs>
+    <marker id="arr4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155"/>
+    </marker>
+  </defs>
+  <rect width="1040" height="660" fill="white"/>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#0f172a">
+    <text x="520" y="28" text-anchor="middle" font-size="18.2" font-weight="bold">ESP32-D0WD-V3 10-Arena Physical Memory Scattering &amp; PQ-BeeKEM Key Lifecycle</text>
+
+    <!-- Row 1: SPI Flash -> Boot Seal -> 10-Arena Map -->
+    <rect x="20" y="46" width="292" height="150" rx="7" fill="#fffbeb" stroke="#d97706" stroke-width="1.3"/>
+    <text x="166" y="67" text-anchor="middle" font-size="12.8" font-weight="bold" fill="#92400e">1. SPI Flash &amp; DROM (Pre-Flight)</text>
+    <text x="32" y="87" font-size="10.4">• Own Ed25519 Identity Seed: 32 B</text>
+    <text x="32" y="105" font-size="10.4">• Own BeeKEM Leaf Seed: 32 B</text>
+    <text x="32" y="123" font-size="10.4">• Genesis Group Secret: 32 B</text>
+    <text x="32" y="142" font-size="10.4" font-weight="bold" fill="#166534">• ZERO peer private seeds in flash!</text>
+    <text x="32" y="160" font-size="9.8" fill="#475569">• Public ML-KEM-512 Roster in DROM (0 B RAM)</text>
+    <text x="32" y="181" font-size="9.8" fill="#92400e">Prod Req: Flash AES-XTS + Secure Boot + eFuse</text>
+
+    <line x1="312" y1="121" x2="366" y2="121" stroke="#334155" stroke-width="2" marker-end="url(#arr4)"/>
+    <text x="339" y="110" text-anchor="middle" font-size="9.6" font-weight="bold">RF TRNG</text>
+    <text x="339" y="137" text-anchor="middle" font-size="9.6" font-weight="bold">Boot Seal</text>
+
+    <rect x="370" y="46" width="650" height="150" rx="7" fill="#f8fafc" stroke="#64748b" stroke-width="1.3"/>
+    <text x="695" y="67" text-anchor="middle" font-size="13" font-weight="bold">2. Ten-Arena Logical Allocation (20,480 B Across 4 Physical SRAM Banks)</text>
+
+    <rect x="384" y="80" width="204" height="102" rx="5" fill="#dbeafe" stroke="#2563eb"/>
+    <text x="486" y="99" text-anchor="middle" font-size="10.9" font-weight="bold" fill="#1e40af">Arenas 0..3 (4-Slot Causal Ring)</text>
+    <text x="486" y="116" text-anchor="middle" font-size="10" fill="#1e3a8a">Active Root Traffic Keys (key_id)</text>
+    <text x="486" y="133" text-anchor="middle" font-size="9.8" fill="#334155">+ Masked AES-128 RK &amp; S-Box</text>
+    <text x="486" y="149" text-anchor="middle" font-size="9.8" fill="#334155">+ ChaCha20-Poly1305 shares</text>
+    <text x="486" y="168" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#dc2626">Wiped immediately on Split/Revoke!</text>
+
+    <rect x="598" y="80" width="214" height="102" rx="5" fill="#ede9fe" stroke="#6d28d9"/>
+    <text x="705" y="99" text-anchor="middle" font-size="10.9" font-weight="bold" fill="#5b21b6">Arenas 5..8 (Direct-Path Seeds)</text>
+    <text x="705" y="116" text-anchor="middle" font-size="10" fill="#4c1d95">level_secrets[0..3] (32-B seeds)</text>
+    <text x="705" y="133" text-anchor="middle" font-size="9.8" fill="#334155">+ Bounded 3-entry sibling race FIFO</text>
+    <text x="705" y="149" text-anchor="middle" font-size="9.8" fill="#334155">Covers up to N = 16 UAVs (D = 4)</text>
+    <text x="705" y="168" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#166534">0 B idle plaintext mlkem_dk!</text>
+
+    <rect x="822" y="80" width="184" height="102" rx="5" fill="#dcfce7" stroke="#16a34a"/>
+    <text x="914" y="99" text-anchor="middle" font-size="10.9" font-weight="bold" fill="#166534">Arenas 4 &amp; 9 (Identity / PQ)</text>
+    <text x="914" y="118" text-anchor="middle" font-size="9.9" fill="#14532d">Arena 4: Ed25519 Seed (32 B)</text>
+    <text x="914" y="136" text-anchor="middle" font-size="9.9" fill="#14532d">Signs BKO1 Ops &amp; BKB1 Beacons</text>
+    <text x="914" y="154" text-anchor="middle" font-size="9.8" fill="#5b21b6">Arena 9: Aux PQ Seed Slot</text>
+    <text x="914" y="170" text-anchor="middle" font-size="9.5" font-weight="bold" fill="#166534">Remasked on every extract!</text>
+
+    <!-- Row 2: 4 Physical Banks -->
+    <rect x="20" y="212" width="1000" height="224" rx="8" fill="#f8fafc" stroke="#475569" stroke-width="1.3"/>
+    <text x="520" y="235" text-anchor="middle" font-size="13.4" font-weight="bold">3. Five-Share Boolean Reconstruction Across 4 Disjoint Silicon SRAM Banks + Runtime Code/eFuse Anchor</text>
+    <text x="520" y="255" text-anchor="middle" font-size="11.1" fill="#1e40af" font-weight="bold">K[w] = Bank0[a][s0][π(w)] ⊕ Bank1[a][s1][π(w)] ⊕ Bank2[a][s2][π(w)] ⊕ Bank3[a][s3][π(w)] ⊕ S_bind(eFuse, IRAM, w)</text>
+
+    <rect x="36" y="268" width="184" height="152" rx="6" fill="#eff6ff" stroke="#2563eb"/>
+    <text x="128" y="288" text-anchor="middle" font-size="11.2" font-weight="bold" fill="#1e40af">Bank 0: DRAM_SRAM2</text>
+    <text x="128" y="305" text-anchor="middle" font-size="9.9" fill="#334155">0x3FFC_xxxx (5,120 B)</text>
+    <rect x="48" y="318" width="160" height="22" rx="3" fill="#2563eb"/>
+    <text x="128" y="333" text-anchor="middle" font-size="9.6" fill="white" font-weight="bold">1 Active Share Slot s0</text>
+    <rect x="48" y="346" width="160" height="22" rx="3" fill="#cbd5e1"/>
+    <text x="128" y="361" text-anchor="middle" font-size="9.6" fill="#334155">15 TRNG Honeypots</text>
+    <text x="128" y="395" text-anchor="middle" font-size="9.4" fill="#475569">Dynamic word_perm π</text>
+
+    <rect x="232" y="268" width="184" height="152" rx="6" fill="#fef2f2" stroke="#dc2626"/>
+    <text x="324" y="288" text-anchor="middle" font-size="11.2" font-weight="bold" fill="#991b1b">Bank 1: IRAM_SRAM0</text>
+    <text x="324" y="305" text-anchor="middle" font-size="9.9" fill="#334155">0x4008_xxxx (5,120 B)</text>
+    <rect x="244" y="318" width="160" height="22" rx="3" fill="#dc2626"/>
+    <text x="324" y="333" text-anchor="middle" font-size="9.6" fill="white" font-weight="bold">1 Active Share Slot s1</text>
+    <rect x="244" y="346" width="160" height="22" rx="3" fill="#fecaca"/>
+    <text x="324" y="361" text-anchor="middle" font-size="9.6" fill="#7f1d1d">15 TRNG Honeypots</text>
+    <text x="324" y="388" text-anchor="middle" font-size="9.3" font-weight="bold" fill="#991b1b">32-bit l32i/s32i Only</text>
+    <text x="324" y="403" text-anchor="middle" font-size="9" fill="#7f1d1d">(Byte scan ⇒ Exception)</text>
+
+    <rect x="428" y="268" width="184" height="152" rx="6" fill="#f0fdf4" stroke="#16a34a"/>
+    <text x="520" y="288" text-anchor="middle" font-size="11.2" font-weight="bold" fill="#166534">Bank 2: SRAM1_DMA</text>
+    <text x="520" y="305" text-anchor="middle" font-size="9.9" fill="#334155">DMA Heap Pool (5,120 B)</text>
+    <rect x="440" y="318" width="160" height="22" rx="3" fill="#16a34a"/>
+    <text x="520" y="333" text-anchor="middle" font-size="9.6" fill="white" font-weight="bold">1 Active Share Slot s2</text>
+    <rect x="440" y="346" width="160" height="22" rx="3" fill="#bbf7d0"/>
+    <text x="520" y="361" text-anchor="middle" font-size="9.6" fill="#14532d">15 TRNG Honeypots</text>
+    <text x="520" y="395" text-anchor="middle" font-size="9.4" fill="#166534">Non-contiguous heap</text>
+
+    <rect x="624" y="268" width="184" height="152" rx="6" fill="#f5f3ff" stroke="#7c3aed"/>
+    <text x="716" y="288" text-anchor="middle" font-size="11.2" font-weight="bold" fill="#5b21b6">Bank 3: RTC_SLOW</text>
+    <text x="716" y="305" text-anchor="middle" font-size="9.9" fill="#334155">0x5000_0000 (5,120 B)</text>
+    <rect x="636" y="318" width="160" height="22" rx="3" fill="#7c3aed"/>
+    <text x="716" y="333" text-anchor="middle" font-size="9.6" fill="white" font-weight="bold">1 Active Share Slot s3</text>
+    <rect x="636" y="346" width="160" height="22" rx="3" fill="#ddd6fe"/>
+    <text x="716" y="361" text-anchor="middle" font-size="9.6" fill="#4c1d95">15 TRNG Honeypots</text>
+    <text x="716" y="395" text-anchor="middle" font-size="9.3" font-weight="bold" fill="#5b21b6">62.5% of 8 KiB RTC Domain</text>
+
+    <rect x="820" y="268" width="184" height="152" rx="6" fill="#fffbeb" stroke="#d97706"/>
+    <text x="912" y="288" text-anchor="middle" font-size="11.1" font-weight="bold" fill="#92400e">Implicit Share S_bind</text>
+    <text x="912" y="308" text-anchor="middle" font-size="9.7" fill="#334155">Never Stored in Arena:</text>
+    <text x="912" y="328" text-anchor="middle" font-size="9.5" fill="#78350f">• Silicon Factory MAC /</text>
+    <text x="912" y="343" text-anchor="middle" font-size="9.5" fill="#78350f">  eFuse Words</text>
+    <text x="912" y="363" text-anchor="middle" font-size="9.5" fill="#78350f">• Live IRAM Code</text>
+    <text x="912" y="378" text-anchor="middle" font-size="9.5" fill="#78350f">  FNV-1a Checksum</text>
+    <text x="912" y="401" text-anchor="middle" font-size="9.3" font-weight="bold" fill="#92400e">Zero-Sum Slot Hopping</text>
+
+    <!-- Row 3: Key Lifecycle & Explicit Threat Boundaries -->
+    <rect x="20" y="452" width="492" height="190" rx="7" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.2"/>
+    <text x="36" y="475" font-size="12" font-weight="bold" fill="#166534">4. Runtime Remasking &amp; Transient PQ Zeroization:</text>
+    <text x="36" y="497" font-size="10.1">• Every AEAD packet / BKO1 unseal draws Δ0, Δ1, Δ2 ← esp_random()</text>
+    <text x="36" y="516" font-size="10.1">  and Δ3 = Δ0 ⊕ Δ1 ⊕ Δ2 (⊕ Δj = 0), hopping to new random slots</text>
+    <text x="36" y="535" font-size="10.1">  and overwriting retired slots with fresh TRNG chaff.</text>
+    <text x="36" y="557" font-size="10.1" font-weight="bold" fill="#15803d">• Transient ML-KEM-512 Decaps: PqDecapsBuf (2,432 B) lives on heap</text>
+    <text x="36" y="575" font-size="10.1" font-weight="bold" fill="#15803d">  for ~4 ms only → volatile-wiped &amp; freed before process_op returns!</text>
+    <text x="36" y="597" font-size="10.1">• Partition Split &amp; CRDT Self-Revocation immediately call clear()</text>
+    <text x="36" y="615" font-size="10.1">  across superseded level_secrets &amp; traffic key slots (0-op PCS).</text>
+
+    <rect x="528" y="452" width="492" height="190" rx="7" fill="#fef2f2" stroke="#dc2626" stroke-width="1.2"/>
+    <text x="544" y="475" font-size="12" font-weight="bold" fill="#991b1b">5. Explicit Security Scope &amp; Honest Threat Boundaries:</text>
+    <text x="544" y="497" font-size="10.1" fill="#166534" font-weight="bold">✓ Defends Against: Single-bank DRAM dumps, contiguous lattice key</text>
+    <text x="544" y="515" font-size="10.1" fill="#166534" font-weight="bold">  scraping (0 B idle dk), &amp; naive unaligned byte-scan probes.</text>
+    <text x="544" y="539" font-size="10.1" fill="#991b1b" font-weight="bold">✗ Out of Scope (Not Claimed): Simultaneous full-chip JTAG/DMA</text>
+    <text x="544" y="557" font-size="10.1" fill="#7f1d1d">  snapshots (active slot indices &amp; π reside in RAM), formal ISW</text>
+    <text x="544" y="575" font-size="10.1" fill="#7f1d1d">  t-probing security, and oscilloscope DPA/DCA/EM side channels.</text>
+    <text x="544" y="599" font-size="10.1" fill="#92400e" font-weight="bold">• Production Hardware Pairing: Combine with ESP32 JTAG_DISABLE</text>
+    <text x="544" y="617" font-size="10.1" fill="#92400e" font-weight="bold">  eFuse, Flash Encryption (AES-XTS), and Secure Boot v2.</text>
+  </g>
+</svg>

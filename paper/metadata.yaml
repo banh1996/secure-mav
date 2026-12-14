@@ -1,0 +1,16 @@
+lang: en-US
+bibliography: references.bib
+csl: ieee.csl
+link-citations: true
+ieee_journal_header: "IEEE TRANSACTIONS / CONFERENCE SUBMISSION DRAFT — VENUE: NEED_INFO"
+ieee_pubid: "979-8-XXXX-XXXX-X/26/\\$31.00 \\copyright\\ 2026 IEEE (COPYRIGHT/ISBN/DOI: NEED_INFO)"
+ieee_LeadAuthorName: "NEED_INFO (First Author Full Name)"
+ieee_LeadAuthorMembership: "NEED_INFO (IEEE Membership Grade)"
+ieee_CoAuthors: "NEED_INFO (Co-Author Full Name(s) and IEEE Membership Grade(s))"
+ieee_Department: "Department / Lab: NEED_INFO (Provisional: UAV Cybersecurity & Autonomous Systems Laboratory)"
+ieee_Institution: "Institution / University: NEED_INFO"
+ieee_Location: "City, Postal Code, Country: NEED_INFO"
+ieee_Emails: "E-mail: NEED_INFO; ORCID: NEED_INFO"
+ieee_ThanksFunding: "Manuscript received NEED_INFO; revised NEED_INFO; accepted NEED_INFO. Date of publication NEED_INFO; date of current version NEED_INFO. This work was supported by NEED_INFO under Grant NEED_INFO. Recommended for acceptance by NEED_INFO."
+ieee_ThanksAuthors: "The authors are with NEED_INFO (Department, Institution, City, Postal Code, Country; e-mail: NEED_INFO; ORCID: NEED_INFO). Corresponding author: NEED_INFO."
+ieee_ThanksDOI: "Digital Object Identifier: NEED_INFO"

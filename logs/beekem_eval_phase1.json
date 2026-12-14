@@ -1,0 +1,158 @@
+{
+  "campaign_a_scaling": {
+    "classical_n16": {
+      "cpu_kem_ms": {
+        "max": 163.71,
+        "mean": 163.68,
+        "min": 163.65,
+        "n": 20,
+        "p50": 163.69,
+        "sd": 0.02
+      },
+      "cpu_total_ms": {
+        "max": 268.46,
+        "mean": 265.75,
+        "min": 264.09,
+        "n": 20,
+        "p50": 265.66,
+        "sd": 1.17
+      },
+      "cpu_verify_ms": {
+        "max": 99.2,
+        "mean": 96.46,
+        "min": 94.75,
+        "n": 20,
+        "p50": 96.28,
+        "sd": 1.18
+      },
+      "free_heap_bytes": 212268,
+      "num_leaves": 16,
+      "op_bytes": 545,
+      "op_chunks": 3,
+      "ota_rtt_ms": {
+        "max": 393.93,
+        "mean": 299.91,
+        "min": 278.42,
+        "n": 20,
+        "p50": 281.18,
+        "sd": 36.21
+      },
+      "tree_ram_bytes": 7022
+    },
+    "classical_n4": {
+      "cpu_kem_ms": {
+        "max": 98.17,
+        "mean": 98.15,
+        "min": 98.14,
+        "n": 20,
+        "p50": 98.15,
+        "sd": 0.01
+      },
+      "cpu_total_ms": {
+        "max": 199.42,
+        "mean": 197.49,
+        "min": 193.83,
+        "n": 20,
+        "p50": 197.77,
+        "sd": 1.39
+      },
+      "cpu_verify_ms": {
+        "max": 98.58,
+        "mean": 96.64,
+        "min": 92.98,
+        "n": 20,
+        "p50": 96.86,
+        "sd": 1.39
+      },
+      "free_heap_bytes": 212340,
+      "num_leaves": 4,
+      "op_bytes": 339,
+      "op_chunks": 2,
+      "ota_rtt_ms": {
+        "max": 307.67,
+        "mean": 235.17,
+        "min": 208.65,
+        "n": 20,
+        "p50": 215.54,
+        "sd": 35.85
+      },
+      "tree_ram_bytes": 1598
+    },
+    "classical_n8": {
+      "cpu_kem_ms": {
+        "max": 131.09,
+        "mean": 130.93,
+        "min": 130.88,
+        "n": 20,
+        "p50": 130.93,
+        "sd": 0.04
+      },
+      "cpu_total_ms": {
+        "max": 234.72,
+        "mean": 231.71,
+        "min": 229.8,
+        "n": 20,
+        "p50": 231.82,
+        "sd": 1.15
+      },
+      "cpu_verify_ms": {
+        "max": 99.83,
+        "mean": 96.77,
+        "min": 94.82,
+        "n": 20,
+        "p50": 96.94,
+        "sd": 1.14
+      },
+      "free_heap_bytes": 212340,
+      "num_leaves": 8,
+      "op_bytes": 442,
+      "op_chunks": 2,
+      "ota_rtt_ms": {
+        "max": 320.54,
+        "mean": 258.83,
+        "min": 244.01,
+        "n": 20,
+        "p50": 253.17,
+        "sd": 22.25
+      },
+      "tree_ram_bytes": 3406
+    }
+  },
+  "campaign_b_split_merge": {
+    "backward_secret_ok": 20,
+    "esp32_create_merge_cpu_ms": {
+      "max": 391.66,
+      "mean": 391.4,
+      "min": 391.32,
+      "n": 20,
+      "p50": 391.37,
+      "sd": 0.08
+    },
+    "esp32_merge_op_bytes": 458,
+    "merge_converged_ok": 20,
+    "runs": 20
+  },
+  "campaign_c_broadcast_loss": {
+    "0pct": {
+      "rep1_ok": 15,
+      "rep2_ok": 15,
+      "runs": 15
+    },
+    "10pct": {
+      "rep1_ok": 7,
+      "rep2_ok": 15,
+      "runs": 15
+    },
+    "15pct": {
+      "rep1_ok": 13,
+      "rep2_ok": 15,
+      "runs": 15
+    },
+    "5pct": {
+      "rep1_ok": 15,
+      "rep2_ok": 15,
+      "runs": 15
+    }
+  },
+  "protocol": "Embedded BeeKEM Phase 1 (Classical X25519 + Ed25519 + 10-Arena KeyVault)"
+}

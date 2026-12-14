@@ -1,37 +1,18 @@
 use sec_mavlink::crypto::aead::{AeadEngine, CipherSuite, CryptoError};
-use sec_mavlink::crypto::handshake::{GcsHandshakeInitiator, UavHandshakeResponder};
 use sec_mavlink::crypto::replay::AntiReplayFilter;
+use sec_mavlink::crypto::sw_mls::{create_test_swarm, GroupDecryptStatus, SwMlsMode};
 use sec_mavlink::frame::SecureMavlinkFrame;
 use sec_mavlink::messages::standard::{Attitude, Heartbeat, MavlinkPayload};
 
 #[test]
-fn test_end_to_end_handshake_and_secure_exchange() {
-    let session_id = 0x55AA;
-    let initiator = GcsHandshakeInitiator::new(session_id, CipherSuite::ChaCha20Poly1305);
-    let req = initiator.create_handshake_request();
+fn test_sw_mls_group_commit_and_secure_exchange() {
+    let (mut swarm, _, _, _) =
+        create_test_swarm(0x55AA, 4, SwMlsMode::PqHybrid, CipherSuite::ChaCha20Poly1305, 3);
+    let commit = swarm[0].create_commit(None).unwrap();
+    for leaf in 1..4 {
+        assert_eq!(swarm[leaf].process_commit(&commit).unwrap(), 1);
+    }
 
-    let responder = UavHandshakeResponder::from_request(&req).unwrap();
-    let (resp, uav_keys) = responder.respond().unwrap();
-    let gcs_keys = initiator.complete_handshake(&resp).unwrap();
-
-    assert_eq!(gcs_keys.session_id, uav_keys.session_id);
-    assert_eq!(gcs_keys.gcs_to_uav_key, uav_keys.gcs_to_uav_key);
-
-    let gcs_tx_engine = AeadEngine::new(
-        gcs_keys.cipher_suite,
-        &gcs_keys.gcs_to_uav_key,
-        gcs_keys.session_salt,
-    ).unwrap();
-
-    let uav_rx_engine = AeadEngine::new(
-        uav_keys.cipher_suite,
-        &uav_keys.gcs_to_uav_key,
-        uav_keys.session_salt,
-    ).unwrap();
-
-    let mut uav_filter = AntiReplayFilter::new();
-
-    // Send Attitude
     let att = Attitude {
         time_boot_ms: 1000,
         roll: 0.1,
@@ -42,15 +23,15 @@ fn test_end_to_end_handshake_and_secure_exchange() {
         yawspeed: 0.0,
     };
 
-    let frame = SecureMavlinkFrame::encrypt_message(1, 1, 1, session_id, 1, &att, &gcs_tx_engine).unwrap();
-    let wire = frame.serialize();
-
-    let parsed = SecureMavlinkFrame::deserialize(&wire).expect("Frame parse failed");
-    let (msg_id, payload) = parsed.decrypt_and_verify(&uav_rx_engine, &mut uav_filter).unwrap();
-
-    assert_eq!(msg_id, Attitude::MSG_ID);
-    let recovered_att = Attitude::deserialize_payload(&payload).unwrap();
-    assert_eq!(att, recovered_att);
+    let wire = swarm[0].encrypt_group_mavlink(1, 1, &att).unwrap();
+    match swarm[2].decrypt_group_mavlink(&wire) {
+        GroupDecryptStatus::Ok { msgid, payload, .. } => {
+            assert_eq!(msgid, Attitude::MSG_ID);
+            let recovered_att = Attitude::deserialize_payload(&payload).unwrap();
+            assert_eq!(att, recovered_att);
+        }
+        other => panic!("Expected GroupDecryptStatus::Ok, got {:?}", other),
+    }
 }
 
 #[test]

@@ -1,0 +1,203 @@
+/* IEEE Transactions / Conference Two-Column Academic Styling for Standalone HTML */
+:root {
+  --ieee-ink: #111111;
+  --ieee-muted: #444444;
+  --ieee-rule: #222222;
+  --ieee-bg: #ffffff;
+  --need-bg: #fff3b0;
+  --need-fg: #9b1c1c;
+  --need-border: #d97706;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  max-width: 76rem;
+  margin: 2rem auto 4rem;
+  padding: 0 2.25rem;
+  color: var(--ieee-ink);
+  background: var(--ieee-bg);
+  font-family: "Times New Roman", Times, Georgia, serif;
+  font-size: 10.5pt;
+  line-height: 1.48;
+  text-align: justify;
+  hyphens: auto;
+}
+
+/* Spanning Header / Title / Author Block / Abstract / Index Terms */
+header#title-block-header {
+  text-align: center;
+  margin-bottom: 1.1rem;
+  border-top: 2px solid var(--ieee-rule);
+  padding-top: 0.85rem;
+}
+
+h1.title {
+  font-size: 22pt;
+  font-weight: normal;
+  line-height: 1.18;
+  margin: 0.25rem 0 0.85rem;
+  text-align: center;
+}
+
+.ieee-frontmatter {
+  margin: 0 auto 1.4rem;
+  padding: 0.85rem 1.1rem;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  font-size: 9.5pt;
+  line-height: 1.42;
+  text-align: left;
+}
+
+.ieee-frontmatter p {
+  margin: 0.28rem 0;
+}
+
+.need-info {
+  display: inline-block;
+  padding: 0 0.28em;
+  background: var(--need-bg);
+  color: var(--need-fg);
+  border: 1px solid var(--need-border);
+  border-radius: 2px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  font-size: 0.9em;
+}
+
+/* IEEE Section Headings */
+h1 {
+  font-size: 11pt;
+  font-weight: normal;
+  font-variant: small-caps;
+  text-transform: uppercase;
+  text-align: center;
+  letter-spacing: 0.04em;
+  margin: 1.4rem 0 0.55rem;
+}
+
+h2 {
+  font-size: 10.5pt;
+  font-weight: normal;
+  font-style: italic;
+  text-align: left;
+  margin: 1.0rem 0 0.4rem;
+}
+
+h3 {
+  font-size: 10pt;
+  font-weight: normal;
+  font-style: italic;
+  margin: 0.75rem 0 0.3rem;
+}
+
+/* IEEE Tables & Figures */
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.75rem 0 1.25rem;
+  font-size: 8.8pt;
+  line-height: 1.35;
+  text-align: left;
+}
+
+th, td {
+  padding: 0.36rem 0.42rem;
+  vertical-align: top;
+}
+
+thead {
+  border-top: 1.5px solid var(--ieee-rule);
+  border-bottom: 1px solid var(--ieee-rule);
+  font-weight: bold;
+}
+
+tbody {
+  border-bottom: 1.5px solid var(--ieee-rule);
+}
+
+img, svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0.9rem auto 0.35rem;
+}
+
+code {
+  font-family: "Courier New", Courier, ui-monospace, monospace;
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+
+a {
+  color: #0b4a8c;
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* IEEE Numeric Bibliography [1], [2], ... */
+div.csl-bib-body {
+  font-size: 9pt;
+  line-height: 1.38;
+  text-align: left;
+}
+
+div.csl-entry {
+  display: flex;
+  margin-bottom: 0.38rem;
+}
+
+div.csl-left-margin {
+  flex: 0 0 2.4rem;
+  font-weight: normal;
+}
+
+div.csl-right-inline {
+  flex: 1 1 auto;
+}
+
+@media (min-width: 980px) {
+  body {
+    column-count: 2;
+    column-gap: 2.1rem;
+  }
+  header#title-block-header,
+  .ieee-frontmatter,
+  table,
+  .ieee-span-all {
+    column-span: all;
+  }
+}
+
+@media (max-width: 760px) {
+  body {
+    margin: 1rem auto;
+    padding: 0 1rem;
+    column-count: 1;
+  }
+  table {
+    display: block;
+    overflow-x: auto;
+  }
+}
+
+@media print {
+  body {
+    max-width: none;
+    margin: 0;
+    padding: 0;
+    font-size: 10pt;
+  }
+  h1, h2, h3 {
+    break-after: avoid;
+  }
+  table, tr, img {
+    break-inside: avoid;
+  }
+}

@@ -1,128 +1,634 @@
 @article{meier2015mavlink,
-  title={MAVLink: Micro Air Vehicle Communication Protocol},
-  author={Meier, Lorenz and Honegger, Dominik and Pollefeys, Marc},
-  journal={Autonomous Systems Lab, ETH Zurich},
-  year={2015}
+  author    = {Meier, Lorenz and Honegger, Dominik and Pollefeys, Marc},
+  title     = {{MAVLink}: Micro Air Vehicle Communication Protocol},
+  journal   = {Autonomous Systems Lab, ETH Zurich, Tech. Rep.},
+  year      = {2015},
+  url       = {https://mavlink.io/en/}
 }
 
 @article{koubaa2019micro,
-  title={Micro Air Vehicle Link (MAVLink) in a nutshell: A survey},
-  author={Koub{\^a}a, Anis and Allouch, Azza and Alajlan, Maram and Javed, Yasir and Belghith, Abdelfettah and Khalgui, Mohamed},
-  journal={IEEE Access},
-  volume={7},
-  pages={87658--87680},
-  year={2019},
-  publisher={IEEE}
+  author    = {Koub{\^a}a, Anis and Allouch, Azza and Alajlan, Maram and Javed, Yasir and Belghith, Abdelfettah and Khalgui, Mohamed},
+  title     = {Micro Air Vehicle Link ({MAVLink}) in a nutshell: A survey},
+  journal   = {IEEE Access},
+  volume    = {7},
+  pages     = {87658--87680},
+  month     = jun,
+  year      = {2019},
+  doi       = {10.1109/ACCESS.2019.2924410},
+  publisher = {IEEE}
 }
 
-@article{allouch2019securing,
-  title={Securing MAVLink communication: Analysis and practical implementation},
-  author={Allouch, Azza and Koub{\^a}a, Anis and Khalgui, Mohamed and Toumi, Taha},
-  journal={2019 15th International Wireless Communications \& Mobile Computing Conference (IWCMC)},
-  pages={1582--1587},
-  year={2019},
-  organization={IEEE}
+@misc{allouch2019securing,
+  author       = {Allouch, Azza and Cheikhrouhou, Omar and Koub{\^a}a, Anis and Khalgui, Mohamed and Abbes, Tarek},
+  title        = {{MAVSec}: Securing the {MAVLink} Protocol for {ArduPilot}/{PX4} Unmanned Aerial Systems},
+  howpublished = {arXiv preprint arXiv:1905.00265},
+  month        = may,
+  year         = {2019},
+  doi          = {10.48550/arXiv.1905.00265}
 }
 
 @article{yaacoub2020security,
-  title={Security analysis of drones systems: Attacks, limitations, and recommendations},
-  author={Yaacoub, Jean-Paul and Noura, Hassan and Salman, Ola and Chehab, Ali},
-  journal={Internet of Things},
-  volume={11},
-  pages={100218},
-  year={2020},
-  publisher={Elsevier}
+  author    = {Yaacoub, Jean-Paul and Noura, Hassan and Salman, Ola and Chehab, Ali},
+  title     = {Security analysis of drones systems: Attacks, limitations, and recommendations},
+  journal   = {Internet of Things},
+  volume    = {11},
+  pages     = {100218},
+  month     = sep,
+  year      = {2020},
+  doi       = {10.1016/j.iot.2020.100218},
+  publisher = {Elsevier}
 }
 
-@article{javaid2012cyber,
-  title={Cyber security threat analysis and modeling of unmanned aerial vehicles},
-  author={Javaid, Ahmad Y and Sun, Weiqing and Devabhaktuni, Vijay K and Alam, Mansoor},
-  journal={2012 IEEE Conference on Technologies for Homeland Security (HST)},
-  pages={585--590},
-  year={2012},
-  organization={IEEE}
+@inproceedings{javaid2012cyber,
+  author    = {Javaid, Ahmad Y. and Sun, Weiqing and Devabhaktuni, Vijay K. and Alam, Mansoor},
+  title     = {Cyber security threat analysis and modeling of unmanned aerial vehicles},
+  booktitle = {Proc. IEEE Conf. Technologies for Homeland Security (HST)},
+  address   = {Waltham, MA, USA},
+  pages     = {585--590},
+  month     = nov,
+  year      = {2012},
+  doi       = {10.1109/THS.2012.6459914}
 }
 
-@techreport{rfc8439,
-  author = {Nir, Yoav and Langley, Adam},
-  title = {ChaCha20 and Poly1305 for IETF Protocols},
-  howpublished = {Internet Requests for Comments},
-  type = {RFC},
-  number = {8439},
-  year = {2018},
-  month = {June},
-  issn = {2070-1721},
-  publisher = {RFC Editor},
-  institution = {RFC Editor}
+@techreport{nist_fips197,
+  author      = {{National Institute of Standards and Technology}},
+  title       = {Advanced Encryption Standard ({AES})},
+  institution = {U.S. Dept. of Commerce, NIST},
+  address     = {Gaithersburg, MD, USA},
+  type        = {FIPS PUB},
+  number      = {197-upd1},
+  month       = may,
+  year        = {2023},
+  doi         = {10.6028/NIST.FIPS.197-upd1}
+}
+
+@book{daemen2002design,
+  author    = {Daemen, Joan and Rijmen, Vincent},
+  title     = {The Design of {Rijndael}: {AES} --- The Advanced Encryption Standard},
+  publisher = {Springer},
+  address   = {Berlin, Heidelberg, Germany},
+  year      = {2002},
+  doi       = {10.1007/978-3-662-04722-4}
+}
+
+@inproceedings{mcgrew2004gcm,
+  author    = {McGrew, David A. and Viega, John},
+  title     = {The security and performance of the {Galois/Counter Mode (GCM)} of operation},
+  booktitle = {Proc. Int. Conf. Cryptology in India (INDOCRYPT)},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {3348},
+  pages     = {343--355},
+  month     = dec,
+  year      = {2004},
+  publisher = {Springer},
+  doi       = {10.1007/978-3-540-30556-9_27}
 }
 
 @techreport{nist_sp800_38d,
-  title={Recommendation for Block Cipher Modes of Operation: Galois/Counter Mode (GCM) and GMAC},
-  author={Dworkin, Morris},
-  institution={National Institute of Standards and Technology},
-  series={NIST Special Publication 800-38D},
-  year={2007}
+  author      = {Dworkin, Morris},
+  title       = {Recommendation for Block Cipher Modes of Operation: {Galois/Counter Mode (GCM)} and {GMAC}},
+  institution = {National Institute of Standards and Technology},
+  address     = {Gaithersburg, MD, USA},
+  type        = {NIST Special Publication},
+  number      = {800-38D},
+  month       = nov,
+  year        = {2007},
+  doi         = {10.6028/NIST.SP.800-38D}
+}
+
+@inproceedings{bernstein2008chacha,
+  author    = {Bernstein, Daniel J.},
+  title     = {{ChaCha}, a variant of {Salsa20}},
+  booktitle = {Workshop Record of SASC: The State of the Art of Stream Ciphers},
+  address   = {Lausanne, Switzerland},
+  pages     = {1--6},
+  month     = feb,
+  year      = {2008},
+  url       = {https://cr.yp.to/chacha/chacha-20080128.pdf}
+}
+
+@inproceedings{bernstein2005poly1305,
+  author    = {Bernstein, Daniel J.},
+  title     = {The {Poly1305-AES} message-authentication code},
+  booktitle = {Proc. Int. Workshop Fast Software Encryption (FSE)},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {3557},
+  pages     = {32--49},
+  month     = feb,
+  year      = {2005},
+  publisher = {Springer},
+  doi       = {10.1007/11502760_3}
+}
+
+@techreport{rfc8439,
+  author      = {Nir, Yoav and Langley, Adam},
+  title       = {{ChaCha20} and {Poly1305} for {IETF} Protocols},
+  institution = {Internet Engineering Task Force (IETF)},
+  type        = {RFC},
+  number      = {8439},
+  month       = jun,
+  year        = {2018},
+  doi         = {10.17487/RFC8439}
+}
+
+@article{bernstein2012ed25519,
+  author    = {Bernstein, Daniel J. and Duif, Niels and Lange, Tanja and Schwabe, Peter and Yang, Bo-Yin},
+  title     = {High-speed high-security signatures},
+  journal   = {Journal of Cryptographic Engineering},
+  volume    = {2},
+  number    = {2},
+  pages     = {77--89},
+  month     = sep,
+  year      = {2012},
+  publisher = {Springer},
+  doi       = {10.1007/s13389-012-0027-1}
+}
+
+@techreport{rfc8032,
+  author      = {Josefsson, Simon and Liusvaara, Ilari},
+  title       = {Edwards-Curve Digital Signature Algorithm ({EdDSA})},
+  institution = {Internet Engineering Task Force (IETF)},
+  type        = {RFC},
+  number      = {8032},
+  month       = jan,
+  year        = {2017},
+  doi         = {10.17487/RFC8032}
+}
+
+@inproceedings{bernstein2006curve25519,
+  author    = {Bernstein, Daniel J.},
+  title     = {{Curve25519}: New {Diffie-Hellman} speed records},
+  booktitle = {Proc. Int. Workshop Public Key Cryptography (PKC)},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {3958},
+  pages     = {207--228},
+  month     = apr,
+  year      = {2006},
+  publisher = {Springer},
+  doi       = {10.1007/11745853_14}
 }
 
 @techreport{rfc7748,
-  author = {Langley, Adam and Hamburg, Mike and Turner, Sean},
-  title = {Elliptic Curves for Security},
-  howpublished = {Internet Requests for Comments},
-  type = {RFC},
-  number = {7748},
-  year = {2016},
-  month = {January},
-  publisher = {RFC Editor}
+  author      = {Langley, Adam and Hamburg, Mike and Turner, Sean},
+  title       = {Elliptic Curves for Security},
+  institution = {Internet Engineering Task Force (IETF)},
+  type        = {RFC},
+  number      = {7748},
+  month       = jan,
+  year        = {2016},
+  doi         = {10.17487/RFC7748}
+}
+
+@techreport{nist_fips180_4,
+  author      = {{National Institute of Standards and Technology}},
+  title       = {Secure Hash Standard ({SHS})},
+  institution = {U.S. Dept. of Commerce, NIST},
+  address     = {Gaithersburg, MD, USA},
+  type        = {FIPS PUB},
+  number      = {180-4},
+  month       = aug,
+  year        = {2015},
+  doi         = {10.6028/NIST.FIPS.180-4}
+}
+
+@techreport{rfc2104,
+  author      = {Krawczyk, Hugo and Bellare, Mihir and Canetti, Ran},
+  title       = {{HMAC}: Keyed-Hashing for Message Authentication},
+  institution = {Internet Engineering Task Force (IETF)},
+  type        = {RFC},
+  number      = {2104},
+  month       = feb,
+  year        = {1997},
+  doi         = {10.17487/RFC2104}
 }
 
 @techreport{rfc5869,
-  author = {Krawczyk, Hugo and Eronen, Pasi},
-  title = {HMAC-based Extract-and-Expand Key Derivation Function (HKDF)},
-  howpublished = {Internet Requests for Comments},
-  type = {RFC},
-  number = {5869},
-  year = {2010},
-  month = {May},
-  publisher = {RFC Editor}
+  author      = {Krawczyk, Hugo and Eronen, Pasi},
+  title       = {{HMAC}-based Extract-and-Expand Key Derivation Function ({HKDF})},
+  institution = {Internet Engineering Task Force (IETF)},
+  type        = {RFC},
+  number      = {5869},
+  month       = may,
+  year        = {2010},
+  doi         = {10.17487/RFC5869}
 }
 
 @techreport{rfc6479,
-  author = {Zhang, Xiangyang and Tsang, Ronald},
-  title = {IPsec Anti-Replay Algorithm without Bit Shifting},
-  howpublished = {Internet Requests for Comments},
-  type = {RFC},
-  number = {6479},
-  year = {2012},
-  month = {January},
-  publisher = {RFC Editor}
-}
-
-@inproceedings{blanchet2016modeling,
-  title={Modeling and verifying security protocols with the applied pi calculus and ProVerif},
-  author={Blanchet, Bruno},
-  booktitle={Foundations and Trends in Privacy and Security},
-  volume={1},
-  number={1-2},
-  pages={1--135},
-  year={2016}
-}
-
-@article{cremers2008scyther,
-  title={The Scyther Tool: Verification, falsification, and analysis of security protocols},
-  author={Cremers, Cas JF},
-  journal={Computer Aided Verification},
-  pages={414--418},
-  year={2008},
-  publisher={Springer}
+  author      = {Zhang, Xiangyang and Tsang, Ronald},
+  title       = {{IPsec} Anti-Replay Algorithm without Bit Shifting},
+  institution = {Internet Engineering Task Force (IETF)},
+  type        = {RFC},
+  number      = {6479},
+  month       = jan,
+  year        = {2012},
+  doi         = {10.17487/RFC6479}
 }
 
 @article{dolevyau1983security,
-  title={On the security of public key protocols},
-  author={Dolev, Danny and Yao, Andrew},
-  journal={IEEE Transactions on Information Theory},
-  volume={29},
-  number={2},
-  pages={198--208},
-  year={1983},
-  publisher={IEEE}
+  author    = {Dolev, Danny and Yao, Andrew},
+  title     = {On the security of public key protocols},
+  journal   = {IEEE Transactions on Information Theory},
+  volume    = {29},
+  number    = {2},
+  pages     = {198--208},
+  month     = mar,
+  year      = {1983},
+  doi       = {10.1109/TIT.1983.1056650},
+  publisher = {IEEE}
+}
+
+@misc{joux2006authentication,
+  author       = {Joux, Antoine},
+  title        = {Authentication failures in {NIST} version of {GCM}},
+  howpublished = {Public Comment to NIST on Special Publication 800-38D},
+  year         = {2006},
+  url          = {https://csrc.nist.gov/csrc/media/projects/block-cipher-techniques/documents/bcm/comments/800-38-series-drafts/gcm/joux_comments.pdf}
+}
+
+@manual{espressif_esp32_trm,
+  author       = {{Espressif Systems}},
+  title        = {{ESP32} Technical Reference Manual ({ESP32-D0WD-V3} Dual-Core {Xtensa LX6})},
+  organization = {Espressif Systems},
+  year         = {2024},
+  url          = {https://www.espressif.com/sites/default/files/documentation/esp32_technical_reference_manual_en.pdf}
+}
+
+@inproceedings{chow2002white,
+  author    = {Chow, Stanley and Eisen, Philip and Johnson, Harold and Van Oorschot, Paul C.},
+  title     = {White-box cryptography and an {AES} implementation},
+  booktitle = {Proc. Int. Workshop Selected Areas in Cryptography (SAC)},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {2595},
+  pages     = {250--270},
+  month     = aug,
+  year      = {2002},
+  publisher = {Springer},
+  doi       = {10.1007/3-540-36492-7_17}
+}
+
+@inproceedings{bos2016differential,
+  author    = {Bos, Joppe W. and Hubain, Charles and Michiels, Wil and Teuwen, Philippe},
+  title     = {Differential computation analysis: Hiding your white-box designs is not enough},
+  booktitle = {Proc. Int. Conf. Cryptographic Hardware and Embedded Systems (CHES)},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {9813},
+  pages     = {215--236},
+  month     = aug,
+  year      = {2016},
+  publisher = {Springer},
+  doi       = {10.1007/978-3-662-53140-2_11}
+}
+
+@inproceedings{ishai2003private,
+  author    = {Ishai, Yuval and Sahai, Amit and Wagner, David},
+  title     = {Private circuits: Securing hardware against probing attacks},
+  booktitle = {Proc. Annu. Int. Cryptology Conf. (CRYPTO)},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {2729},
+  pages     = {463--481},
+  month     = aug,
+  year      = {2003},
+  publisher = {Springer},
+  doi       = {10.1007/978-3-540-45146-4_27}
+}
+
+@article{rivest1998chaffing,
+  author  = {Rivest, Ronald L.},
+  title   = {Chaffing and winnowing: Confidentiality without encryption},
+  journal = {CryptoBytes (RSA Laboratories)},
+  volume  = {4},
+  number  = {1},
+  pages   = {12--17},
+  year    = {1998},
+  url     = {https://people.csail.mit.edu/rivest/pubs/Riv98a.pdf}
+}
+
+@inproceedings{grover1996fast,
+  author    = {Grover, Lov K.},
+  title     = {A fast quantum mechanical algorithm for database search},
+  booktitle = {Proc. 28th Annu. ACM Symp. Theory of Computing (STOC)},
+  address   = {Philadelphia, PA, USA},
+  pages     = {212--219},
+  month     = may,
+  year      = {1996},
+  doi       = {10.1145/237814.237866}
+}
+
+@techreport{bernstein2005cache,
+  author      = {Bernstein, Daniel J.},
+  title       = {Cache-timing attacks on {AES}},
+  institution = {Dept. Math., Stat., Comput. Sci., Univ. Illinois at Chicago},
+  address     = {Chicago, IL, USA},
+  month       = apr,
+  year        = {2005},
+  url         = {https://cr.yp.to/antiforgery/cachetiming-20050414.pdf}
+}
+
+@article{halderman2009lest,
+  author    = {Halderman, J. Alex and Schoen, Seth D. and Heninger, Nadia and Clarkson, William and Paul, William and Calandrino, Joseph A. and Feldman, Ariel J. and Appelbaum, Jacob and Felten, Edward W.},
+  title     = {Lest we remember: Cold-boot attacks on encryption keys},
+  journal   = {Communications of the ACM},
+  volume    = {52},
+  number    = {5},
+  pages     = {91--98},
+  month     = may,
+  year      = {2009},
+  doi       = {10.1145/1506409.1506429}
+}
+
+@article{macenski2022robot,
+  author    = {Macenski, Steven and Foote, Tully and Gerkey, Brian and Lalancette, Chris and Woodall, William},
+  title     = {{Robot Operating System 2}: Design, architecture, and uses in the wild},
+  journal   = {Science Robotics},
+  volume    = {7},
+  number    = {66},
+  pages     = {eabm6074},
+  month     = may,
+  year      = {2022},
+  doi       = {10.1126/scirobotics.abm6074}
+}
+
+@techreport{ieee8021ae_macsec,
+  author      = {{IEEE 802.1 Working Group}},
+  title       = {{IEEE} Standard for Local and Metropolitan Area Networks---Media Access Control ({MAC}) Security},
+  institution = {IEEE},
+  address     = {New York, NY, USA},
+  type        = {IEEE Std},
+  number      = {802.1AE-2018},
+  month       = dec,
+  year        = {2018},
+  doi         = {10.1109/IEEESTD.2018.8585421}
+}
+
+@electronic{mavlink_signing,
+  author = {{MAVLink Project}},
+  title  = {Message Signing (Authentication)},
+  month  = nov,
+  year   = {2026},
+  url    = {https://mavlink.io/en/guide/message_signing.html}
+}
+
+@electronic{mavlink_serialization,
+  author = {{MAVLink Project}},
+  title  = {Packet Serialization},
+  month  = nov,
+  year   = {2026},
+  url    = {https://mavlink.io/en/guide/serialization.html}
+}
+
+@electronic{espressif_rng,
+  author = {{Espressif Systems}},
+  title  = {{ESP-IDF} Programming Guide: Random Number Generation},
+  month  = nov,
+  year   = {2026},
+  url    = {https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/random.html}
+}
+
+@electronic{espressif_memory,
+  author = {{Espressif Systems}},
+  title  = {{ESP-IDF} Programming Guide: Heap Memory Allocation},
+  month  = nov,
+  year   = {2026},
+  url    = {https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/mem_alloc.html}
+}
+
+@techreport{nist_fips203,
+  author      = {{National Institute of Standards and Technology}},
+  title       = {Module-Lattice-Based Key-Encapsulation Mechanism Standard ({ML-KEM})},
+  institution = {U.S. Dept. of Commerce, NIST},
+  address     = {Gaithersburg, MD, USA},
+  type        = {FIPS PUB},
+  number      = {203},
+  month       = aug,
+  year        = {2024},
+  doi         = {10.6028/NIST.FIPS.203}
+}
+
+@techreport{nist_fips204,
+  author      = {{National Institute of Standards and Technology}},
+  title       = {Module-Lattice-Based Digital Signature Standard ({ML-DSA})},
+  institution = {U.S. Dept. of Commerce, NIST},
+  address     = {Gaithersburg, MD, USA},
+  type        = {FIPS PUB},
+  number      = {204},
+  month       = aug,
+  year        = {2024},
+  doi         = {10.6028/NIST.FIPS.204}
+}
+
+@inproceedings{schwabe2020kemtls,
+  author    = {Schwabe, Peter and Stebila, Douglas and Wiggers, Thom},
+  title     = {Post-Quantum {TLS} Without Handshake Signatures},
+  booktitle = {Proc. ACM SIGSAC Conf. Computer and Communications Security (CCS)},
+  pages     = {1461--1480},
+  month     = nov,
+  year      = {2020},
+  doi       = {10.1145/3372297.3423350}
+}
+
+@electronic{espressif_espnow,
+  author = {{Espressif Systems}},
+  title  = {{ESP-IDF} Programming Guide: {ESP-NOW} User Guide},
+  month  = nov,
+  year   = {2026},
+  url    = {https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/network/esp_now.html}
+}
+
+@electronic{espressif_pqc,
+  author = {{Espressif Systems}},
+  title  = {esp-pqc: Post-Quantum Cryptography Evaluation Component for {ESP-IDF}},
+  year   = {2025},
+  url    = {https://github.com/espressif/esp-pqc}
+}
+
+@misc{blanco2026pqc,
+  author        = {Blanco-Romero, Francisco Javier and Garcia-Ni\~{n}o, Yuri Melissa and Almenares Mendoza, Florina and D\'{i}az-S\'{a}nchez, Daniel and Garc\'{i}a-Rubio, Carlos and Campo, Celeste},
+  title         = {Post-Quantum Entropy as a Service for Embedded Systems},
+  howpublished  = {arXiv preprint arXiv:2603.10274},
+  year          = {2026},
+  url           = {https://arxiv.org/abs/2603.10274}
+}
+
+@techreport{rfc9420_mls,
+  author      = {Barnes, Richard and Beurdouche, Benjamin and Robert, Raphael and Millican, Jon and Omara, Emad and Cohn-Gordon, Katriel},
+  title       = {The {Messaging Layer Security (MLS)} Protocol},
+  institution = {Internet Engineering Task Force (IETF)},
+  type        = {RFC},
+  number      = {9420},
+  month       = jul,
+  year        = {2023},
+  doi         = {10.17487/RFC9420}
+}
+
+@techreport{rfc9750_mls_arch,
+  author      = {Beurdouche, Benjamin and Rescorla, Eric and Omara, Emad and Inguva, Srinivas and Duric, Alan},
+  title       = {The {Messaging Layer Security (MLS)} Architecture},
+  institution = {Internet Engineering Task Force (IETF)},
+  type        = {RFC},
+  number      = {9750},
+  month       = apr,
+  year        = {2025},
+  doi         = {10.17487/RFC9750}
+}
+
+@inproceedings{weidner2021dcgka,
+  author    = {Weidner, Matthew and Kleppmann, Martin and Hugenroth, Daniel and Beresford, Alastair R.},
+  title     = {Key Agreement for Decentralized Secure Group Messaging with Strong Security Guarantees},
+  booktitle = {Proc. ACM SIGSAC Conf. Computer and Communications Security (CCS)},
+  pages     = {2024--2045},
+  month     = nov,
+  year      = {2021},
+  doi       = {10.1145/3460120.3484542}
+}
+
+@inproceedings{alwen2022cocoa,
+  author    = {Alwen, Jo\"{e}l and Auerbach, Benedikt and Cueto Noval, Miguel and Klein, Karen and Pascual-Perez, Guillermo and Pietrzak, Krzysztof and Walter, Michael},
+  title     = {{CoCoA}: Concurrent Continuous Group Key Agreement},
+  booktitle = {Proc. Annu. Int. Conf. Theory and Applications of Cryptographic Techniques (EUROCRYPT)},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {13276},
+  pages     = {815--844},
+  year      = {2022},
+  publisher = {Springer},
+  doi       = {10.1007/978-3-031-07085-3_28}
+}
+
+@inproceedings{alwen2023freek,
+  author    = {Alwen, Jo\"{e}l and Mularczyk, Marta and Tselekounis, Yiannis},
+  title     = {Fork-Resilient Continuous Group Key Agreement},
+  booktitle = {Proc. Annu. Int. Cryptology Conf. (CRYPTO)},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {14081},
+  year      = {2023},
+  publisher = {Springer},
+  doi       = {10.1007/978-3-031-38551-3_13}
+}
+
+@inproceedings{wallez2023treesync,
+  author    = {Wallez, Th\'{e}ophile and Protzenko, Jonathan and Beurdouche, Benjamin and Bhargavan, Karthikeyan},
+  title     = {{TreeSync}: Authenticated Group Management for Messaging Layer Security},
+  booktitle = {Proc. 32nd USENIX Security Symp. (USENIX Security)},
+  pages     = {1217--1233},
+  month     = aug,
+  year      = {2023},
+  url       = {https://www.usenix.org/conference/usenixsecurity23/presentation/wallez}
+}
+
+@inproceedings{chevalier2024quarantined,
+  author    = {Chevalier, C\'{e}line and Lebrun, Guirec and Martinelli, Ange and Taleb, Abdul Rahman},
+  title     = {Quarantined-{TreeKEM}: A Continuous Group Key Agreement for {MLS}, Secure in Presence of Inactive Users},
+  booktitle = {Proc. ACM SIGSAC Conf. Computer and Communications Security (CCS)},
+  year      = {2024},
+  doi       = {10.1145/3658644.3690265}
+}
+
+@inproceedings{hashimoto2025cosmos,
+  author    = {Hashimoto, Keitaro and Katsumata, Shuichi and Pascual-Perez, Guillermo},
+  title     = {Exploring How to Authenticate Application Messages in {MLS}: More Efficient, Post-Quantum, and Anonymous Blocklistable},
+  booktitle = {Proc. 34th USENIX Security Symp. (USENIX Security)},
+  year      = {2025},
+  url       = {https://www.usenix.org/conference/usenixsecurity25/presentation/hashimoto}
+}
+
+@inproceedings{dietz2023swarm,
+  author    = {Dietz, Elyssa and Davis, Duane and Hale, Britta},
+  title     = {Utilizing the Messaging Layer Security Protocol in a Lossy Communications Aerial Swarm},
+  booktitle = {Proc. 56th Hawaii Int. Conf. System Sciences (HICSS)},
+  pages     = {6591--6600},
+  year      = {2023},
+  doi       = {10.24251/HICSS.2023.797},
+  url       = {https://hdl.handle.net/10125/103632}
+}
+
+@article{soler2026mls,
+  author    = {Soler, David and Dafonte, Carlos and Fern\'{a}ndez-Veiga, Manuel and Fern\'{a}ndez Vilas, Ana and N\'{o}voa, Francisco J.},
+  title     = {Analysis of Efficiency of the Messaging Layer Security Protocol in Experimental Settings},
+  journal   = {IEEE Open Journal of the Communications Society},
+  volume    = {7},
+  pages     = {10930--10941},
+  year      = {2026},
+  doi       = {10.1109/OJCOMS.2026.3728023}
+}
+
+@article{rochford2026uas,
+  author    = {Rochford, Paul and Buchanan, William J. and Macfarlane, Rich and Tehrani, Madjid},
+  title     = {Securely Scaling Autonomy: The Role of Cryptography in Future Unmanned Aircraft Systems ({UASs})},
+  journal   = {Cryptography},
+  volume    = {10},
+  number    = {2},
+  pages     = {20},
+  year      = {2026},
+  doi       = {10.3390/cryptography10020020}
+}
+
+@article{xue2026hide,
+  author    = {Xue, Peilei and Li, Xinghua and Ren, Zhe and Zhang, Zhan and Deng, Robert H.},
+  title     = {Hide in a Tree: Asynchronous Group Key Agreement with an Indistinguishable {TreeKEM} Structure to Secure {UAVs}},
+  journal   = {IEEE Transactions on Mobile Computing},
+  year      = {2026},
+  doi       = {10.1109/TMC.2026.3736596}
+}
+
+@misc{kohbrok2025dmls,
+  author        = {Kohbrok, Konrad and others},
+  title         = {Decentralized Messaging Layer Security ({DMLS})},
+  howpublished  = {IETF Internet-Draft draft-kohbrok-mls-dmls},
+  year          = {2025},
+  url           = {https://datatracker.ietf.org/doc/draft-kohbrok-mls-dmls/}
+}
+
+@inproceedings{hale2025apq,
+  author    = {Hale, Britta and Tian, Xisen and Wang, Lee},
+  title     = {Benchmarking of the Amortized Post Quantum Combiner for {MLS}},
+  booktitle = {Proc. Int. Conf. Security Standardisation Research (SSR)},
+  series    = {Lecture Notes in Computer Science},
+  year      = {2025},
+  publisher = {Springer},
+  doi       = {10.1007/978-3-032-19567-8_5}
+}
+
+@electronic{zelenka2025beekem,
+  author       = {Zelenka, Brooklyn and Good, Alex},
+  title        = {Group Key Agreement with {BeeKEM}},
+  organization = {Ink \& Switch (Keyhive Lab Notebook, Entry 02)},
+  month        = jan,
+  year         = {2025},
+  url          = {https://www.inkandswitch.com/keyhive/notebook/02/}
+}
+
+@inproceedings{shapiro2011crdt,
+  author    = {Shapiro, Marc and Pregui\c{c}a, Nuno and Baquero, Carlos and Zawirski, Marek},
+  title     = {Conflict-Free Replicated Data Types},
+  booktitle = {Proc. 13th Int. Symp. Stabilization, Safety, and Security of Distributed Systems (SSS)},
+  series    = {Lecture Notes in Computer Science},
+  volume    = {6976},
+  pages     = {386--400},
+  month     = oct,
+  year      = {2011},
+  publisher = {Springer},
+  doi       = {10.1007/978-3-642-24550-3_29}
+}
+
+@article{lamport1978time,
+  author    = {Lamport, Leslie},
+  title     = {Time, Clocks, and the Ordering of Events in a Distributed System},
+  journal   = {Communications of the ACM},
+  volume    = {21},
+  number    = {7},
+  pages     = {558--565},
+  month     = jul,
+  year      = {1978},
+  publisher = {ACM},
+  doi       = {10.1145/359545.359563}
+}
+
+@techreport{rfc9180_hpke,
+  author      = {Barnes, Richard and Bhargavan, Karthikeyan and Lipp, Benjamin and Wood, Christopher A.},
+  title       = {Hybrid Public Key Encryption},
+  institution = {Internet Engineering Task Force (IETF)},
+  type        = {RFC},
+  number      = {9180},
+  month       = feb,
+  year        = {2022},
+  doi         = {10.17487/RFC9180}
 }
