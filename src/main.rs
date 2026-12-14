@@ -267,7 +267,7 @@ fn main() {
             time_boot_ms: 120_000,
             roll: 0.05,
             pitch: -0.02,
-            yaw: 3.14159,
+            yaw: std::f32::consts::PI,
             rollspeed: 0.01,
             pitchspeed: -0.01,
             yawspeed: 0.05,

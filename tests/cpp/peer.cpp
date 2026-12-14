@@ -37,9 +37,16 @@ int main() {
         std::cin >> data;
         auto bytes = unhex(data);
 
-        if (cmd == "BK_INIT") {
-            // [gid_hi, gid_lo, n_leaves, my_leaf, mode, cipher]
-            assert(bytes.size() == 6);
+        if (cmd == "BK_INIT" || cmd == "BK_INIT_PARTIAL") {
+            // BK_INIT        : [gid_hi, gid_lo, n_leaves, my_leaf, mode, cipher]
+            // BK_INIT_PARTIAL: [gid_hi, gid_lo, n_leaves, my_leaf, mode, cipher, act_hi, act_lo]
+            uint16_t init_mask = 0xFFFFu;
+            if (cmd == "BK_INIT") {
+                assert(bytes.size() == 6);
+            } else {
+                assert(bytes.size() == 8);
+                init_mask = (uint16_t(bytes[6]) << 8) | bytes[7];
+            }
             uint16_t gid = (uint16_t(bytes[0]) << 8) | bytes[1];
             size_t n_leaves = bytes[2];
             size_t my_leaf  = bytes[3];
@@ -51,6 +58,7 @@ int main() {
             uint8_t leaf_seeds[BeeKem::MAX_LEAVES][32] = {};
             uint8_t x_pks[BeeKem::MAX_LEAVES][32] = {};
             static uint8_t pq_eks_drom[BeeKem::MAX_LEAVES][MlKem512::EK_BYTES] = {};
+            static uint8_t mldsa_pks_drom[BeeKem::MAX_LEAVES][MlDsa44::PK_BYTES] = {};
             for (size_t i = 0; i < n_leaves; ++i) {
                 ed_seeds[i][0]   = uint8_t(0x10 + i);
                 ed_seeds[i][31]  = uint8_t(0xA0 + i);
@@ -59,9 +67,13 @@ int main() {
                 Ed25519::derivePublicKey(ed_pks[i], ed_seeds[i]);
                 uint8_t sk_u[32];
                 BeeKem::derive_x25519_from_seed(leaf_seeds[i], sk_u, x_pks[i]);
-                if (m == BeeKem::MODE_PQ_HYBRID) {
+                if (BeeKem::mode_is_pq(m)) {
                     bool ek_ok = BeeKem::derive_mlkem_ek_from_seed(leaf_seeds[i], pq_eks_drom[i]);
                     assert(ek_ok);
+                }
+                if (BeeKem::mode_is_dual_tier(m)) {
+                    bool dsa_ok = BeeKem::derive_mldsa_pk_from_ed_seed(ed_seeds[i], mldsa_pks_drom[i]);
+                    assert(dsa_ok);
                 }
             }
             uint8_t init_sec[32];
@@ -70,13 +82,22 @@ int main() {
             bool ok = leaf.init_from_public_roster(
                 gid, n_leaves, my_leaf, m, suite,
                 ed_seeds[my_leaf], leaf_seeds[my_leaf], ed_pks, x_pks, init_sec,
-                (m == BeeKem::MODE_PQ_HYBRID) ? pq_eks_drom : nullptr
+                BeeKem::mode_is_pq(m) ? pq_eks_drom : nullptr,
+                BeeKem::mode_is_dual_tier(m) ? mldsa_pks_drom : nullptr,
+                init_mask
             );
             reasm.reset();
             if (ok) {
                 hex(leaf.cached_tree_hash, 32);
             } else {
                 std::cout << "ERR";
+            }
+        } else if (cmd == "BK_BUILD_NACK") {
+            uint8_t nack[BeeKem::NACK_LEN];
+            if (reasm.build_chunk_nack(nack) == BeeKem::NACK_LEN) {
+                hex(nack, sizeof(nack));
+            } else {
+                std::cout << "NONE";
             }
         } else if (cmd == "BK_MEM") {
             // Prints: <active_tree_ram_bytes> <active_pq_ek_bytes> <sizeof_BeeKemLeaf>
@@ -131,6 +152,20 @@ int main() {
             uint16_t rev_m = (uint16_t(bytes[2]) << 8) | bytes[3];
             std::vector<uint8_t> out(BeeKem::MAX_OP_BYTES);
             size_t n = leaf.create_update(abs_m, rev_m, bytes.data() + 4, out.data(), out.size());
+            if (n > 0) hex(out.data(), n);
+            else std::cout << "ERR";
+        } else if (cmd == "BK_CREATE_JOIN") {
+            // [join_leaf, abs_hi, abs_lo, rand_seed[32], ed_pk[32], x_pk[32], mlkem_ek[800]?, mldsa_pk[1312]?]
+            assert(bytes.size() >= 1 + 2 + 32 + 64);
+            uint8_t jleaf = bytes[0];
+            uint16_t abs_m = (uint16_t(bytes[1]) << 8) | bytes[2];
+            const uint8_t* rseed = bytes.data() + 3;
+            const uint8_t* ed_pk = bytes.data() + 35;
+            const uint8_t* x_pk  = bytes.data() + 67;
+            const uint8_t* ek    = BeeKem::mode_is_pq(leaf.mode) ? (bytes.data() + 99) : nullptr;
+            const uint8_t* dpk   = BeeKem::mode_is_dual_tier(leaf.mode) ? (bytes.data() + 99 + MlKem512::EK_BYTES) : nullptr;
+            std::vector<uint8_t> out(BeeKem::MAX_OP_BYTES);
+            size_t n = leaf.create_join_op(jleaf, ed_pk, x_pk, ek, dpk, abs_m, rseed, out.data(), out.size());
             if (n > 0) hex(out.data(), n);
             else std::cout << "ERR";
         } else if (cmd == "BK_BEACON") {

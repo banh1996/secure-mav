@@ -15,7 +15,7 @@
 //!     4-chunk (`<= 250 B`) `SWM5` Targeted Catch-Up encrypted to their vaulted leaf seed.
 //! - 250-Byte ESP-NOW MTU-compatible chunking (`SMC1`: 12 B header + <= 238 B slice, up to 48 chunks).
 
-use crate::crc::{crc_accumulate, crc_accumulate_buffer, CRC_INIT_VALUE};
+use crate::crc::{crc_accumulate_buffer, CRC_INIT_VALUE};
 use crate::crypto::aead::{AeadEngine, CipherSuite, CryptoError};
 use crate::crypto::ml_dsa::{
     MlDsaSigningKey, MlDsaVerifyingKey, PK_BYTES as MLDSA44_PK_BYTES,
@@ -2077,10 +2077,4 @@ pub fn hex_decode(s: &str) -> Result<Vec<u8>, CryptoError> {
                 .map_err(|_| CryptoError::HandshakeFailed("Invalid hex byte".into()))
         })
         .collect()
-}
-
-// Keep unused crc_accumulate imported if needed by tests
-#[allow(dead_code)]
-fn _use_crc(b: u8, c: u16) -> u16 {
-    crc_accumulate(b, c)
 }

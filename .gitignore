@@ -15,6 +15,7 @@ Thumbs.db
 paper/output/
 paper/overleaf_submission/
 paper/figures/*.pdf
+logs/*.log
 
 # Local identity & Wi-Fi provisioning (never commit seeds or credentials)
 /secrets/

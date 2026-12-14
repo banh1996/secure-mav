@@ -1,107 +1,142 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" viewBox="0 0 1060 540" role="img" aria-labelledby="t1 d1">
-  <title id="t1">PQ-BeeKEM Causal Control Frame (BKO1 + 8-B SC Chunker) and Group SMEP-BK MAVLink v2 Data Frame</title>
-  <desc id="d1">Byte-exact wire layouts of (a) Group SMEP-BK MAVLink v2 data plane (+35 B over unsigned MAVLink v2, 4-byte causal key_id, per-sender 96-bit nonce) and (b) Minimalist PQ-BeeKEM BKO1 causal operation with Rootless mlkem_ek, shared per-op X25519 ephemeral key, 8-byte SC 250-B broadcast chunker, BKB1 beacon, and BKQ1 sync request.</desc>
-  <defs>
-    <marker id="arr1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155"/>
-    </marker>
-  </defs>
-  <rect width="1060" height="540" fill="white"/>
-  <g font-family="Arial, Helvetica, sans-serif" fill="#0f172a">
-    <text x="530" y="27" text-anchor="middle" font-size="17.5" font-weight="bold">PQ-BeeKEM Wire Framing: Causal Data Plane (+35 B) &amp; Minimalist 250-Byte Broadcast Control Plane</text>
-
-    <!-- Panel A: Data Plane -->
-    <rect x="18" y="42" width="1024" height="218" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1.3"/>
-    <text x="34" y="65" font-size="13.5" font-weight="bold" fill="#1e3a8a">(a) Group SMEP-BK MAVLink v2 Data Frame (N + 47 B Total; +35 B Over Unsigned MAVLink v2 — Single ≤250 B Broadcast Frame)</text>
-
-    <!-- Byte boxes -->
-    <rect x="34" y="80" width="166" height="58" rx="5" fill="#e2e8f0" stroke="#475569" stroke-width="1.2"/>
-    <text x="117" y="101" text-anchor="middle" font-size="11" font-weight="bold">Outer MAVLink v2 Hdr</text>
-    <text x="117" y="117" text-anchor="middle" font-size="9.8" fill="#334155">10 B (0xFD, INC=0x80,</text>
-    <text x="117" y="130" text-anchor="middle" font-size="9.8" fill="#334155">MsgID = 0x00FE00)</text>
-
-    <rect x="204" y="80" width="388" height="58" rx="5" fill="#dbeafe" stroke="#2563eb" stroke-width="1.4"/>
-    <text x="398" y="99" text-anchor="middle" font-size="11.2" font-weight="bold" fill="#1e40af">16-Byte BeeKEM Causal Group Header (Plaintext AAD)</text>
-    <text x="398" y="116" text-anchor="middle" font-size="9.9" fill="#1e3a8a">gid (2B) | key_id = OpId[0..4] (4B) | cipher (1B) | sender_leaf (1B) | counter (8B)</text>
-    <text x="398" y="130" text-anchor="middle" font-size="9.4" fill="#1d4ed8" font-weight="bold">Indexes 4-Slot KeyVault Ring → Zero-Drop Telemetry During Concurrent Merges</text>
-
-    <rect x="596" y="80" width="234" height="58" rx="5" fill="#ede9fe" stroke="#6d28d9" stroke-width="1.3"/>
-    <text x="713" y="101" text-anchor="middle" font-size="11" font-weight="bold" fill="#5b21b6">AEAD Ciphertext (N + 3 B)</text>
-    <text x="713" y="117" text-anchor="middle" font-size="9.8" fill="#4c1d95">InnerMsgID (3B LE) || Payload (N B)</text>
-    <text x="713" y="130" text-anchor="middle" font-size="9.5" fill="#6d28d9">ChaCha20-Poly1305 / AES-128-GCM</text>
-
-    <rect x="834" y="80" width="114" height="58" rx="5" fill="#dcfce7" stroke="#16a34a" stroke-width="1.3"/>
-    <text x="891" y="103" text-anchor="middle" font-size="11" font-weight="bold" fill="#166534">AEAD Tag</text>
-    <text x="891" y="121" text-anchor="middle" font-size="10" fill="#14532d">16 B MAC</text>
-
-    <rect x="952" y="80" width="74" height="58" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
-    <text x="989" y="103" text-anchor="middle" font-size="10.8" font-weight="bold" fill="#92400e">CRC-16</text>
-    <text x="989" y="121" text-anchor="middle" font-size="9.8" fill="#92400e">2 B</text>
-
-    <!-- AAD & Nonce callouts -->
-    <rect x="34" y="152" width="490" height="94" rx="5" fill="#eff6ff" stroke="#93c5fd"/>
-    <text x="48" y="172" font-size="10.8" font-weight="bold" fill="#1e3a8a">22-Byte Associated Data (AAD) &amp; Collision-Free 96-Bit Nonce:</text>
-    <text x="48" y="191" font-size="10.1" fill="#1e293b">• AAD = STX || INC || CMP || SEQ || SYSID || COMPID || GroupHdr[16 B]  (22 B)</text>
-    <text x="48" y="210" font-size="10.1" fill="#1e293b">• Nonce ν = key_salt[3 B] || sender_leaf[1 B] || counter[8 B]  (12 B, collision-free across N UAVs)</text>
-    <text x="48" y="229" font-size="10.1" fill="#166534" font-weight="bold">• Post-AEAD Anti-Replay: 64-pkt RFC 6479 bitmap per (key_slot, sender_leaf)</text>
-
-    <rect x="538" y="152" width="488" height="94" rx="5" fill="#f0fdf4" stroke="#86efac"/>
-    <text x="552" y="172" font-size="10.8" font-weight="bold" fill="#166534">Protocol-Independent Generic L2/L3 Envelope (+26 B Net Growth):</text>
-    <text x="552" y="191" font-size="10.1" fill="#1e293b">• Caller Header H (≤54 B, e.g., Ethernet / Mesh / Custom Radio) kept as plaintext AAD</text>
-    <text x="552" y="210" font-size="10.1" fill="#1e293b">• Appends SID (2 B) + Counter (8 B) + AEAD Ciphertext + Tag (16 B) → +26 B overhead</text>
-    <text x="552" y="229" font-size="10.1" fill="#15803d" font-weight="bold">• Identical data-plane wire size (0 B PQ penalty!) in both Classical &amp; PQ-Hybrid modes</text>
-
-    <!-- Panel B: Control Plane -->
-    <rect x="18" y="274" width="1024" height="252" rx="8" fill="#f8fafc" stroke="#64748b" stroke-width="1.3"/>
-    <text x="34" y="297" font-size="13.5" font-weight="bold" fill="#5b21b6">(b) Minimalist BKO1 Causal Operation (Split / Update / Revoke / Multi-Parent Merge) &amp; 8-Byte "SC" ESP-NOW Chunker</text>
-
-    <rect x="34" y="312" width="160" height="68" rx="5" fill="#e2e8f0" stroke="#475569" stroke-width="1.2"/>
-    <text x="114" y="331" text-anchor="middle" font-size="10.8" font-weight="bold">BKO1 Header (20 B)</text>
-    <text x="114" y="347" text-anchor="middle" font-size="9.5" fill="#334155">"BKO1" | gid | mode | flags</text>
-    <text x="114" y="361" text-anchor="middle" font-size="9.5" fill="#334155">author | lamport(4B)</text>
-    <text x="114" y="374" text-anchor="middle" font-size="9.5" fill="#dc2626" font-weight="bold">absent(2B) | revoked(2B)</text>
-
-    <rect x="198" y="312" width="118" height="68" rx="5" fill="#fef3c7" stroke="#d97706" stroke-width="1.2"/>
-    <text x="257" y="333" text-anchor="middle" font-size="10.6" font-weight="bold" fill="#92400e">Causal Parents</text>
-    <text x="257" y="350" text-anchor="middle" font-size="9.6" fill="#78350f">k × 16 B OpId</text>
-    <text x="257" y="366" text-anchor="middle" font-size="9.4" fill="#92400e">(1 ≤ k ≤ 4 heads)</text>
-
-    <rect x="320" y="312" width="246" height="68" rx="5" fill="#ede9fe" stroke="#6d28d9" stroke-width="1.4"/>
-    <text x="443" y="331" text-anchor="middle" font-size="10.8" font-weight="bold" fill="#5b21b6">Rootless Direct-Path PubKeys</text>
-    <text x="443" y="348" text-anchor="middle" font-size="9.6" fill="#4c1d95">PQ-Hybrid: D × 833 B + 33 B Root</text>
-    <text x="443" y="362" text-anchor="middle" font-size="9.5" fill="#334155">Classical: (D + 1) × 33 B</text>
-    <text x="443" y="375" text-anchor="middle" font-size="9.3" fill="#166534" font-weight="bold">Saves 800 B/op (root never targeted!)</text>
-
-    <rect x="570" y="312" width="116" height="68" rx="5" fill="#dbeafe" stroke="#2563eb" stroke-width="1.4"/>
-    <text x="628" y="331" text-anchor="middle" font-size="10.6" font-weight="bold" fill="#1e40af">Shared Eph PK</text>
-    <text x="628" y="348" text-anchor="middle" font-size="9.6" fill="#1e3a8a">op_eph_x25519</text>
-    <text x="628" y="362" text-anchor="middle" font-size="9.6" fill="#1e3a8a">32 B ONCE</text>
-    <text x="628" y="375" text-anchor="middle" font-size="9.1" fill="#166534" font-weight="bold">−(m−1)×32 B wire</text>
-
-    <rect x="690" y="312" width="222" height="68" rx="5" fill="#fce7f3" stroke="#db2777" stroke-width="1.3"/>
-    <text x="801" y="331" text-anchor="middle" font-size="10.8" font-weight="bold" fill="#9d174d">Resolved Copath Ciphertexts</text>
-    <text x="801" y="348" text-anchor="middle" font-size="9.6" fill="#831843">PQ-Hybrid: m × 806 B (768B ML-KEM ct)</text>
-    <text x="801" y="362" text-anchor="middle" font-size="9.5" fill="#334155">Classical: m × 38 B</text>
-    <text x="801" y="375" text-anchor="middle" font-size="9.3" fill="#9d174d" font-weight="bold">0 CTs sealed to absent/revoked leaves!</text>
-
-    <rect x="916" y="312" width="110" height="68" rx="5" fill="#dcfce7" stroke="#16a34a" stroke-width="1.3"/>
-    <text x="971" y="335" text-anchor="middle" font-size="10.8" font-weight="bold" fill="#166534">Ed25519 Sig</text>
-    <text x="971" y="353" text-anchor="middle" font-size="9.8" fill="#14532d">64 B over</text>
-    <text x="971" y="368" text-anchor="middle" font-size="9.6" fill="#14532d">SHA-256(body)</text>
-
-    <!-- Bottom row: 8-B SC Chunker + Single-frame Beacon & Sync -->
-    <rect x="34" y="396" width="530" height="114" rx="5" fill="#f5f3ff" stroke="#a78bfa"/>
-    <text x="48" y="416" font-size="10.8" font-weight="bold" fill="#5b21b6">Compact 8-Byte "SC" Chunker (242 B Payload / ≤250 B ESP-NOW Frame):</text>
-    <text x="48" y="435" font-size="10" fill="#1e293b">• Header (8 B): "SC"(2B) || gid(2B) || idx(1B) || total(1B) || last_len(1B) || frame_tag(1B FNV-1a)</text>
-    <text x="48" y="454" font-size="10" fill="#1e293b">• Exact BKO1 Wire Sizes (N = 4 / 8 / 16): Classical = 307 / 378 / 449 B (ALL fit in 2 chunks!)</text>
-    <text x="48" y="473" font-size="10" fill="#4c1d95" font-weight="bold">• PQ-Hybrid (ML-KEM-512 + X25519): 3,443 B (15 ch) / 5,082 B (21 ch) / 6,721 B (28 ch)</text>
-    <text x="48" y="492" font-size="10" fill="#166534" font-weight="bold">• N = 8 PQ Partition Split = 4,276 B (18 ch); N = 8 2-Way PQ Merge = 5,098 B (22 ch)</text>
-
-    <rect x="578" y="396" width="448" height="114" rx="5" fill="#fffbeb" stroke="#fcd34d"/>
-    <text x="592" y="416" font-size="10.8" font-weight="bold" fill="#92400e">1-Frame Autonomous Discovery &amp; Causal Repair (≤144 B):</text>
-    <text x="592" y="436" font-size="10" fill="#1e293b">• BKB1 Swarm Beacon (96–144 B, 1 frame @ 1 Hz): "BKB1" || gid || leaf ||</text>
-    <text x="592" y="452" font-size="10" fill="#1e293b">  n_heads || lamport || active_mask || revoked_mask || heads[1..4] || Sig64</text>
-    <text x="592" y="472" font-size="10" fill="#1e293b">• BKQ1 Missing-Parent Sync Req (24 B, 1 frame): "BKQ1" || gid || leaf || OpId</text>
-    <text x="592" y="492" font-size="10" fill="#92400e" font-weight="bold">• Drives RSSI Hysteresis (−82 dBm × 3) &amp; Out-of-Order DAG Recovery</text>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 498" width="1040" height="498">
+<defs>
+  <style>
+    text { font-family: Helvetica, Arial, sans-serif; fill: #334155; }
+    .mono { font-family: 'SFMono-Regular', Menlo, Consolas, monospace; }
+    .title { font-size: 16px; font-weight: 700; fill: #1B365D; }
+    .sub { font-size: 13px; font-weight: 700; fill: #1B365D; }
+    .lbl { font-size: 12px; font-weight: 600; fill: #334155; }
+    .sm { font-size: 11px; fill: #64748B; }
+    .tiny { font-size: 10.5px; fill: #64748B; }
+  </style>
+  <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 0 1 L 9 5 L 0 9 z" fill="#1B365D"/>
+  </marker>
+  <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 0 1 L 9 5 L 0 9 z" fill="#0F766E"/>
+  </marker>
+  <marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 0 1 L 9 5 L 0 9 z" fill="#B91C1C"/>
+  </marker>
+  <marker id="arr-purp" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M 0 1 L 9 5 L 0 9 z" fill="#6D28D9"/>
+  </marker>
+</defs>
+<rect width="1040" height="498" fill="#FFFFFF"/>
+<text x="24" y="30" text-anchor="start" class="title" >PQ-BeeKEM Wire Framing: Causal Data Plane, Dual-Tier Control Ops, and 250-B Broadcast Transport</text>
+<rect x="20" y="46" width="1000" height="134" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+<text x="36" y="68" text-anchor="start" class="sub" >(a) Group SMEP-BK MAVLink v2 Data Frame  (N + 47 B total; +35 B over unsigned; N &lt;= 203 B on 250-B ESP-NOW v1)</text>
+<rect x="36" y="82" width="44" height="46" rx="4" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.3"/>
+<text x="58.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">STX</text>
+<text x="58.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">1 B*</text>
+<rect x="81" y="82" width="44" height="46" rx="4" fill="#F1F5F9" stroke="#64748B" stroke-width="1.3"/>
+<text x="103.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">LEN</text>
+<text x="103.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">1 B</text>
+<rect x="126" y="82" width="76" height="46" rx="4" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.3"/>
+<text x="164.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">INC..COMP</text>
+<text x="164.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">5 B*</text>
+<rect x="203" y="82" width="100" height="46" rx="4" fill="#F1F5F9" stroke="#64748B" stroke-width="1.3"/>
+<text x="253.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">Outer ID</text>
+<text x="253.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">0x00FE00 (3 B)</text>
+<rect x="304" y="82" width="48" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="328.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">gid</text>
+<text x="328.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">2 B*</text>
+<rect x="353" y="82" width="114" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="410.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">key_id</text>
+<text x="410.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">OpId[0..4] (4 B*)</text>
+<rect x="468" y="82" width="40" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="488.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">f|c</text>
+<text x="488.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">1 B*</text>
+<rect x="509" y="82" width="44" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="531.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">leaf</text>
+<text x="531.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">1 B*</text>
+<rect x="554" y="82" width="82" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="595.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">counter C</text>
+<text x="595.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">8 B BE*</text>
+<rect x="637" y="82" width="246" height="46" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.3"/>
+<text x="760.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">AEAD Ciphertext</text>
+<text x="760.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">InnerMsgID(3 B) || Payload(N B)</text>
+<rect x="884" y="82" width="58" height="46" rx="4" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.3"/>
+<text x="913.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">Tag</text>
+<text x="913.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">16 B</text>
+<rect x="943" y="82" width="52" height="46" rx="4" fill="#F1F5F9" stroke="#64748B" stroke-width="1.3"/>
+<text x="969.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">CRC</text>
+<text x="969.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">2 B</text>
+<text x="36" y="148" text-anchor="start" class="sm" style="fill:#1B365D;font-weight:600">*22-B AAD = STX(1) || INC..COMPID(5) || H_BK(16 B)  (LEN &amp; Outer ID excluded)  |  96-bit Nonce = KeySalt(3) || leaf(1) || C(8)</text>
+<text x="36" y="166" text-anchor="start" class="tiny" >Outer MAVLink v2 header = 10 B; H_BK = 16 B; Ciphertext = N + 3 B; AEAD Tag = 16 B; CRC-16 = 2 B  -&gt;  Total = N + 47 B</text>
+<rect x="20" y="192" width="1000" height="150" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+<text x="36" y="214" text-anchor="start" class="sub" >(b) Risk-Adaptive Dual-Tier BKO1 Control Frame  (op_id = SHA-256("BEEKEM-OPID-V1" || BKO1_body)[0..16])</text>
+<rect x="36" y="228" width="132" height="46" rx="4" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.3"/>
+<text x="102.0" y="247" text-anchor="middle" class="lbl" style="font-size:11.5px">Header</text>
+<text x="102.0" y="264" text-anchor="middle" class="tiny" >20 B (flags, masks)</text>
+<rect x="169" y="228" width="104" height="46" rx="4" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.3"/>
+<text x="221.0" y="247" text-anchor="middle" class="lbl" style="font-size:11.5px">Parents</text>
+<text x="221.0" y="264" text-anchor="middle" class="tiny" >1..4 x 16 B</text>
+<rect x="274" y="228" width="152" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="350.0" y="247" text-anchor="middle" class="lbl" style="font-size:11.5px">Direct-Path PKs</text>
+<text x="350.0" y="264" text-anchor="middle" class="tiny" >Rootless ek (-800 B)</text>
+<rect x="427" y="228" width="96" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="475.0" y="247" text-anchor="middle" class="lbl" style="font-size:11.5px">Shared Eph</text>
+<text x="475.0" y="264" text-anchor="middle" class="tiny" >32 B X25519</text>
+<rect x="524" y="228" width="128" height="46" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.3"/>
+<text x="588.0" y="247" text-anchor="middle" class="lbl" style="font-size:11.5px">Copath CTs</text>
+<text x="588.0" y="264" text-anchor="middle" class="tiny" >m x 806 B (PQ)</text>
+<rect x="653" y="228" width="122" height="46" rx="4" fill="#F3E8FF" stroke="#6D28D9" stroke-width="1.3"/>
+<text x="714.0" y="247" text-anchor="middle" class="lbl" style="font-size:11.5px">JoinPayload*</text>
+<text x="714.0" y="264" text-anchor="middle" class="tiny" >2,177 B (if JOIN)</text>
+<rect x="776" y="228" width="70" height="46" rx="4" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.3"/>
+<text x="811.0" y="247" text-anchor="middle" class="lbl" style="font-size:11.5px">Ed25519</text>
+<text x="811.0" y="264" text-anchor="middle" class="tiny" >64 B</text>
+<path d="M 848 242 L 861 242" fill="none" stroke="#0F766E" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+<path d="M 848 260 L 861 300" fill="none" stroke="#B91C1C" stroke-width="1.6" marker-end="url(#arr-red)"/>
+<rect x="863" y="222" width="152" height="42" rx="5" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.5"/>
+<text x="939" y="240" text-anchor="middle" class="lbl" style="fill:#0F766E;font-size:11.5px">Tier 1: PQ-HMAC</text>
+<text x="939" y="255" text-anchor="middle" class="tiny" >+32 B (0 extra ch)</text>
+<rect x="863" y="276" width="152" height="48" rx="5" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.5"/>
+<text x="939" y="295" text-anchor="middle" class="lbl" style="fill:#B91C1C;font-size:11.5px">Tier 2: ML-DSA-44</text>
+<text x="939" y="311" text-anchor="middle" class="tiny" >+2,420 B (FIPS 204)</text>
+<text x="36" y="300" text-anchor="start" class="sm" style="fill:#0F766E;font-weight:600">Tier 1 (Routine Update / Split / Normal Merge):  4,308 B (18 ch) Split  |  5,130 B (22 ch) Merge  [Ed25519 + 32-B HMAC(reunion_auth_key)]</text>
+<text x="36" y="320" text-anchor="start" class="sm" style="fill:#B91C1C;font-weight:600">Tier 2 (Leave/Ban, Join, Post-Change Merge):  8,308 B (35 ch) Leave  |  8,873 B (37 ch, n_cts=2) Join  [Ed25519 + 2,420-B ML-DSA-44]</text>
+<rect x="20" y="356" width="488" height="124" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+<text x="36" y="378" text-anchor="start" class="sub" >(c) 8-B "SC" Broadcast Chunk  (&lt;= 250 B ESP-NOW MTU)</text>
+<rect x="36" y="392" width="48" height="46" rx="4" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.3"/>
+<text x="60.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">"SC"</text>
+<text x="60.0" y="427" text-anchor="middle" class="tiny" >2 B</text>
+<rect x="85" y="392" width="48" height="46" rx="4" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.3"/>
+<text x="109.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">gid</text>
+<text x="109.0" y="427" text-anchor="middle" class="tiny" >2 B</text>
+<rect x="134" y="392" width="42" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="155.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">idx</text>
+<text x="155.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
+<rect x="177" y="392" width="42" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="198.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">tot</text>
+<text x="198.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
+<rect x="220" y="392" width="42" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="241.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">last</text>
+<text x="241.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
+<rect x="263" y="392" width="42" height="46" rx="4" fill="#F3E8FF" stroke="#6D28D9" stroke-width="1.3"/>
+<text x="284.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">tag</text>
+<text x="284.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
+<rect x="306" y="392" width="186" height="46" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.3"/>
+<text x="399.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">Fragment Payload</text>
+<text x="399.0" y="427" text-anchor="middle" class="tiny" >&lt;= 242 B (&lt;= 64 ch = 15,488 B)</text>
+<text x="36" y="460" text-anchor="start" class="sm" >8-bit FNV-1a frame_tag filters cross-frame splicing; 64-bit received_mask</text>
+<rect x="524" y="356" width="496" height="124" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+<text x="540" y="378" text-anchor="start" class="sub" >(d) 16-B "BKN1" Selective NACK &amp; Generic L2/L3 (+26 B)</text>
+<rect x="540" y="392" width="68" height="46" rx="4" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.3"/>
+<text x="574.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">"BKN1"</text>
+<text x="574.0" y="427" text-anchor="middle" class="tiny" >4 B</text>
+<rect x="609" y="392" width="48" height="46" rx="4" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.3"/>
+<text x="633.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">gid</text>
+<text x="633.0" y="427" text-anchor="middle" class="tiny" >2 B</text>
+<rect x="658" y="392" width="46" height="46" rx="4" fill="#F3E8FF" stroke="#6D28D9" stroke-width="1.3"/>
+<text x="681.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">ftag</text>
+<text x="681.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
+<rect x="705" y="392" width="44" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="727.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">tot</text>
+<text x="727.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
+<rect x="750" y="392" width="254" height="46" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.3"/>
+<text x="877.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">missing_mask (64-bit bitmap)</text>
+<text x="877.0" y="427" text-anchor="middle" class="tiny" >8 B BE  (bit i = 1 -&gt; resend chunk i)</text>
+<text x="540" y="460" text-anchor="start" class="sm" >Generic L2/L3 (SecL2L3Frame): Caller Hdr || SID(2 B) || C(8 B) || CT || Tag(16 B)</text>
 </svg>

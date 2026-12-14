@@ -739,3 +739,446 @@ fn test_pq_beekem_scaling_4_8_16_and_mlkem_cca2_tamper_rejection() {
         }
     }
 }
+
+/// 11. Risk-Adaptive Dual-Tier (`PqDualTier`): Tier-1 Lightweight PQ-HMAC (+32 B, 0 extra chunks)
+///     for routine Split & Normal Merge + strict tamper & anti-downgrade enforcement!
+#[test]
+fn test_pq_dual_tier_split_merge_lightweight_hmac_and_anti_downgrade() {
+    use sec_mavlink::crypto::beekem::{
+        parse_op, OP_FLAG_AUTH_MLDSA, OP_FLAG_AUTH_PQ_HMAC, PQ_HMAC_LEN,
+    };
+
+    let (mut swarm, ed_seeds, _, _) =
+        create_test_beekem_swarm(0xBE31, 8, BeeKemMode::PqDualTier, CipherSuite::ChaCha20Poly1305);
+
+    let part_a = [0usize, 1, 2, 3];
+    let part_b = [4usize, 5, 6, 7];
+
+    // Tier-1 Split: +32 B PQ-HMAC over PqHybrid (4,276 + 32 = 4,308 B), STILL 18 x <=250B chunks!
+    let (_, op_a1) = swarm[0].create_update(mask_of(&part_b), 0).unwrap();
+    let parsed_a1 = parse_op(&op_a1).unwrap();
+    assert_ne!(parsed_a1.op_flags & OP_FLAG_AUTH_PQ_HMAC, 0);
+    assert_eq!(parsed_a1.op_flags & OP_FLAG_AUTH_MLDSA, 0);
+    assert_eq!(op_a1.len(), 4276 + PQ_HMAC_LEN);
+    assert_eq!(packetize_beekem(&op_a1).len(), 18, "Tier-1 PQ-HMAC adds 0 extra ESP-NOW chunks!");
+
+    // Tampered PQ-HMAC byte MUST fail even with valid Ed25519 signature
+    let mut bad_mac = op_a1.clone();
+    let last = bad_mac.len() - 1;
+    bad_mac[last] ^= 0x80;
+    assert!(swarm[1].process_op(&bad_mac).is_err());
+
+    // Downgrade attempt: stripping OP_FLAG_AUTH_PQ_HMAC + 32-B trailer and re-signing with Ed25519 MUST fail
+    let mut stripped = op_a1[..op_a1.len() - PQ_HMAC_LEN].to_vec();
+    stripped[7] &= !OP_FLAG_AUTH_PQ_HMAC;
+    {
+        use ed25519_dalek::{Signer, SigningKey};
+        use sha2::{Digest, Sha256};
+        let body_len = stripped.len() - 64;
+        let mut sh = Sha256::new();
+        sh.update(b"BEEKEM-SIGN-V1");
+        sh.update(&stripped[..body_len]);
+        let sig = SigningKey::from_bytes(&ed_seeds[0]).sign(&sh.finalize()).to_bytes();
+        stripped[body_len..].copy_from_slice(&sig);
+    }
+    assert!(swarm[1].process_op(&stripped).is_err());
+
+    broadcast_op_to(&mut swarm, &[1, 2, 3], &op_a1);
+
+    let (_, op_b1) = swarm[4].create_update(mask_of(&part_a), 0).unwrap();
+    assert_eq!(op_b1.len(), 4276 + PQ_HMAC_LEN);
+    broadcast_op_to(&mut swarm, &[5, 6, 7], &op_b1);
+
+    // Exchange split ops -> Normal Merge (no joins/revokes) stays Tier-1 (+32 B, STILL 22 chunks!)
+    broadcast_op_to(&mut swarm, &part_a, &op_b1);
+    broadcast_op_to(&mut swarm, &part_b, &op_a1);
+
+    let (_, op_merge) = swarm[0].create_update(0, 0).unwrap();
+    let parsed_m = parse_op(&op_merge).unwrap();
+    assert_ne!(parsed_m.op_flags & OP_FLAG_AUTH_PQ_HMAC, 0);
+    assert_eq!(parsed_m.op_flags & OP_FLAG_AUTH_MLDSA, 0);
+    assert_eq!(op_merge.len(), 5098 + PQ_HMAC_LEN);
+    assert_eq!(packetize_beekem(&op_merge).len(), 22, "Normal Merge stays 22 chunks (+0 extra)!");
+
+    broadcast_op_to(&mut swarm, &[1, 2, 3, 4, 5, 6, 7], &op_merge);
+    for i in 1..8 {
+        assert_eq!(swarm[i].tree_hash(), swarm[0].tree_hash());
+        assert!(!swarm[i].root_is_conflicted());
+    }
+}
+
+/// 12. Tier-2 FIPS 204 ML-DSA-44 Leave/Permanent Ban + Anti-Downgrade + Revoked-Author Quarantine
+///     + Immediate PCS Reset of `reunion_auth_key_PQ`!
+#[test]
+fn test_pq_dual_tier_mldsa_leave_ban_pcs_and_revoked_author_quarantine() {
+    use sec_mavlink::crypto::beekem::{
+        parse_op, OP_FLAG_AUTH_MLDSA, OP_FLAG_AUTH_PQ_HMAC, OP_FLAG_REVOKE,
+    };
+
+    let (mut swarm, _, _, _) =
+        create_test_beekem_swarm(0xBE32, 8, BeeKemMode::PqDualTier, CipherSuite::Aes128Gcm);
+
+    // Permanent ban of compromised leaf #7 -> auto-escalates to Tier-2 ML-DSA-44 (+2,420 B)!
+    let (_, op_ban) = swarm[0].create_update(0, 1u16 << 7).unwrap();
+    let parsed_ban = parse_op(&op_ban).unwrap();
+    assert_ne!(parsed_ban.op_flags & OP_FLAG_REVOKE, 0);
+    assert_ne!(parsed_ban.op_flags & OP_FLAG_AUTH_MLDSA, 0);
+    assert_eq!(parsed_ban.op_flags & OP_FLAG_AUTH_PQ_HMAC, 0);
+    assert_eq!(parsed_ban.mldsa_sig.as_ref().map(|s| s.len()), Some(2420));
+    println!(
+        "[PQ-DualTier N=8 ML-DSA-44 Leave/Ban] {} B ({} x <=250B chunks)",
+        op_ban.len(),
+        packetize_beekem(&op_ban).len()
+    );
+
+    // Tampering with 1 byte of the ML-DSA-44 signature MUST be rejected
+    let mut bad_dsa = op_ban.clone();
+    let pos = bad_dsa.len() - 10;
+    bad_dsa[pos] ^= 0x01;
+    assert!(swarm[1].process_op(&bad_dsa).is_err());
+
+    // Before #7 receives op_ban, suppose compromised #7 authors a concurrent op with valid Ed25519 + PQ-HMAC
+    let (_, op_rogue7) = swarm[7].create_update(0, 0).unwrap();
+
+    // Deliver op_ban to #1..#7
+    for i in 1..8 {
+        let out = swarm[i].process_op(&op_ban).unwrap();
+        if i == 7 {
+            assert!(matches!(out, ApplyOpOutcome::Applied { revoked_self: true, .. }));
+            assert!(!swarm[7].in_group);
+            assert!(!swarm[7].has_reunion_key);
+        } else {
+            assert!(matches!(out, ApplyOpOutcome::Applied { decrypted_root: true, revoked_self: false, .. }));
+        }
+    }
+
+    // Revoked-Author DAG Quarantine: every remaining UAV MUST reject #7's concurrent/forked op!
+    for i in 0..7 {
+        assert!(
+            swarm[i].process_op(&op_rogue7).is_err(),
+            "Revoked leaf #7 must be quarantined from injecting historical DAG forks!"
+        );
+    }
+
+    // Immediate PCS on `reunion_auth_key_PQ`: #1 now performs a lightweight Tier-1 PQ-HMAC Update
+    // using the rotated reunion key -> all remaining UAVs #0..#6 verify & decrypt it cleanly!
+    let (_, op_post) = swarm[1].create_update(0, 0).unwrap();
+    assert_ne!(parse_op(&op_post).unwrap().op_flags & OP_FLAG_AUTH_PQ_HMAC, 0);
+    broadcast_op_to(&mut swarm, &[0, 2, 3, 4, 5, 6], &op_post);
+    for i in 0..7 {
+        assert_eq!(swarm[i].tree_hash(), swarm[0].tree_hash());
+    }
+    let post_msg = swarm[2]
+        .encrypt_group_mavlink(102, 1, &Heartbeat::new_quadrotor_active())
+        .unwrap();
+    assert!(matches!(
+        swarm[7].decrypt_group_mavlink(&post_msg),
+        BeeKemDecryptStatus::Rejected(_)
+    ));
+}
+
+/// 13. Concurrent Split + Dynamic Mid-Flight Join (A adds #4, B adds #5) + Post-Change Merge!
+///     Proves that two partitioned sub-swarms can each admit brand-new UAVs mid-flight via Tier-2
+///     ML-DSA-44 `OP_FLAG_JOIN`, keep 100% pre-join & cross-partition Backward Secrecy, merge all
+///     6 UAVs in 1 Tier-2 op, synchronize `reunion_auth_key_PQ` to #4/#5, and resume Tier-1 ops!
+#[test]
+fn test_pq_dual_tier_concurrent_split_dynamic_join_and_post_change_merge() {
+    use sec_mavlink::crypto::beekem::{
+        create_test_beekem_swarm_partial, derive_mldsa_from_seed, derive_mlkem_from_seed,
+        derive_x25519_from_seed, parse_op, OP_FLAG_AUTH_MLDSA, OP_FLAG_AUTH_PQ_HMAC, OP_FLAG_JOIN,
+        OP_FLAG_MERGE,
+    };
+    use ed25519_dalek::SigningKey;
+
+    // Capacity N=8; initial Genesis group = {#0, #1, #2, #3}; #4 and #5 start OUTSIDE!
+    let init_mask = mask_of(&[0, 1, 2, 3]);
+    let (mut swarm, ed_seeds, leaf_seeds, _) = create_test_beekem_swarm_partial(
+        0xBE33,
+        8,
+        init_mask,
+        BeeKemMode::PqDualTier,
+        CipherSuite::ChaCha20Poly1305,
+    );
+    assert!(swarm[0].in_group && swarm[0].has_reunion_key);
+    assert!(!swarm[4].in_group && !swarm[4].has_reunion_key);
+    assert!(!swarm[5].in_group && !swarm[5].has_reunion_key);
+
+    // Pre-split telemetry (encrypted before #4 or #5 join)
+    let msg_genesis = swarm[0]
+        .encrypt_group_mavlink(100, 1, &Heartbeat::new_quadrotor_active())
+        .unwrap();
+
+    // 1. Partition Split: A = {#0, #1}, B = {#2, #3} (Tier-1 PQ-HMAC!)
+    let (_, op_a1) = swarm[0].create_update(mask_of(&[2, 3]), 0).unwrap();
+    assert_ne!(parse_op(&op_a1).unwrap().op_flags & OP_FLAG_AUTH_PQ_HMAC, 0);
+    broadcast_op_to(&mut swarm, &[1], &op_a1);
+
+    let (_, op_b1) = swarm[2].create_update(mask_of(&[0, 1]), 0).unwrap();
+    assert_ne!(parse_op(&op_b1).unwrap().op_flags & OP_FLAG_AUTH_PQ_HMAC, 0);
+    broadcast_op_to(&mut swarm, &[3], &op_b1);
+
+    // Pre-join split telemetry in A and B
+    let msg_a_before_join = swarm[1]
+        .encrypt_group_mavlink(101, 1, &Heartbeat::new_quadrotor_active())
+        .unwrap();
+    let msg_b_before_join = swarm[3]
+        .encrypt_group_mavlink(103, 1, &Heartbeat::new_quadrotor_active())
+        .unwrap();
+
+    // 2. Dynamic Mid-Flight Join: A admits #4 (Tier-2 ML-DSA-44), B concurrently admits #5 (Tier-2 ML-DSA-44)!
+    let pk4_ed = SigningKey::from_bytes(&ed_seeds[4]).verifying_key().to_bytes();
+    let (_, pk4_x) = derive_x25519_from_seed(&leaf_seeds[4]);
+    let pk4_kem = *derive_mlkem_from_seed(&leaf_seeds[4]).encapsulation_key().as_bytes();
+    let pk4_dsa = *derive_mldsa_from_seed(&ed_seeds[4]).verifying_key().as_bytes();
+
+    let (_, op_join4) = swarm[0]
+        .create_join_op(4, pk4_ed, pk4_x, Some(&pk4_kem), Some(&pk4_dsa), mask_of(&[2, 3]))
+        .unwrap();
+    let p_j4 = parse_op(&op_join4).unwrap();
+    assert_ne!(p_j4.op_flags & OP_FLAG_JOIN, 0);
+    assert_ne!(p_j4.op_flags & OP_FLAG_AUTH_MLDSA, 0);
+    println!(
+        "[PQ-DualTier Dynamic Join #4] {} B ({} x <=250B chunks)",
+        op_join4.len(),
+        packetize_beekem(&op_join4).len()
+    );
+    // Sync DAG to #1 and #4 (#4 receives op_a1 for causal history, then op_join4 to enter A!)
+    broadcast_op_to(&mut swarm, &[1], &op_join4);
+    assert!(matches!(
+        swarm[4].process_op(&op_a1).unwrap(),
+        ApplyOpOutcome::Applied { decrypted_root: false, .. }
+    ));
+    assert!(matches!(
+        swarm[4].process_op(&op_join4).unwrap(),
+        ApplyOpOutcome::Applied { decrypted_root: true, .. }
+    ));
+    assert!(swarm[4].in_group);
+    assert_eq!(swarm[4].tree_hash(), swarm[0].tree_hash());
+
+    // B concurrently admits #5
+    let pk5_ed = SigningKey::from_bytes(&ed_seeds[5]).verifying_key().to_bytes();
+    let (_, pk5_x) = derive_x25519_from_seed(&leaf_seeds[5]);
+    let pk5_kem = *derive_mlkem_from_seed(&leaf_seeds[5]).encapsulation_key().as_bytes();
+    let pk5_dsa = *derive_mldsa_from_seed(&ed_seeds[5]).verifying_key().as_bytes();
+
+    let (_, op_join5) = swarm[2]
+        .create_join_op(5, pk5_ed, pk5_x, Some(&pk5_kem), Some(&pk5_dsa), mask_of(&[0, 1]))
+        .unwrap();
+    broadcast_op_to(&mut swarm, &[3], &op_join5);
+    assert!(matches!(
+        swarm[5].process_op(&op_b1).unwrap(),
+        ApplyOpOutcome::Applied { decrypted_root: false, .. }
+    ));
+    assert!(matches!(
+        swarm[5].process_op(&op_join5).unwrap(),
+        ApplyOpOutcome::Applied { decrypted_root: true, .. }
+    ));
+    assert!(swarm[5].in_group);
+    assert_eq!(swarm[5].tree_hash(), swarm[2].tree_hash());
+
+    // Strict Pre-Join Backward Secrecy: #4 CANNOT read Genesis or pre-join A telemetry; #5 CANNOT read pre-join B!
+    assert!(matches!(swarm[4].decrypt_group_mavlink(&msg_genesis), BeeKemDecryptStatus::UnknownKey { .. }));
+    assert!(matches!(swarm[4].decrypt_group_mavlink(&msg_a_before_join), BeeKemDecryptStatus::UnknownKey { .. }));
+    assert!(matches!(swarm[5].decrypt_group_mavlink(&msg_b_before_join), BeeKemDecryptStatus::UnknownKey { .. }));
+
+    // Intra-partition telemetry WITH newly joined #4 and #5 works immediately!
+    let msg_a_with4 = swarm[4]
+        .encrypt_group_mavlink(104, 1, &Heartbeat::new_quadrotor_active())
+        .unwrap();
+    assert!(matches!(swarm[0].decrypt_group_mavlink(&msg_a_with4), BeeKemDecryptStatus::Ok { sender_leaf: 4, .. }));
+    assert!(matches!(swarm[1].decrypt_group_mavlink(&msg_a_with4), BeeKemDecryptStatus::Ok { sender_leaf: 4, .. }));
+    assert!(matches!(swarm[5].decrypt_group_mavlink(&msg_a_with4), BeeKemDecryptStatus::UnknownKey { .. }));
+
+    // 3. Reunion DAG Sync: A learns [op_b1, op_join5], B learns [op_a1, op_join4]
+    broadcast_op_to(&mut swarm, &[0, 1, 4], &op_b1);
+    broadcast_op_to(&mut swarm, &[0, 1, 4], &op_join5);
+    broadcast_op_to(&mut swarm, &[2, 3, 5], &op_a1);
+    broadcast_op_to(&mut swarm, &[2, 3, 5], &op_join4);
+
+    let th_conf = swarm[0].tree_hash();
+    for i in 0..6 {
+        assert_eq!(swarm[i].tree_hash(), th_conf, "All 6 UAVs must match conflicted tree_hash!");
+        assert!(swarm[i].reunion_dirty, "All 6 UAVs must mark reunion_dirty=true after partitioned Joins!");
+    }
+
+    // 4. Post-Change 1-Op Merge -> MUST auto-escalate to Tier-2 ML-DSA-44 and sync reunion_auth_key_PQ to ALL 6!
+    let (_, op_merge_all6) = swarm[0].create_update(0, 0).unwrap();
+    let p_m = parse_op(&op_merge_all6).unwrap();
+    assert_ne!(p_m.op_flags & OP_FLAG_MERGE, 0);
+    assert_ne!(p_m.op_flags & OP_FLAG_AUTH_MLDSA, 0, "Post-Change Merge MUST use Tier-2 ML-DSA-44!");
+
+    broadcast_op_to(&mut swarm, &[1, 2, 3, 4, 5], &op_merge_all6);
+    let th_all6 = swarm[0].tree_hash();
+    for i in 0..6 {
+        assert_eq!(swarm[i].tree_hash(), th_all6);
+        assert!(!swarm[i].root_is_conflicted());
+        assert_eq!(swarm[i].heads.len(), 1);
+        assert!(swarm[i].has_reunion_key, "Newly joined UAV #{} must now hold synchronized reunion_auth_key_PQ!", i);
+        assert!(!swarm[i].reunion_dirty);
+    }
+
+    // 5. All 6 UAVs decrypt post-merge telemetry, AND newly joined #4 can now author Tier-1 PQ-HMAC ops!
+    let msg_all6 = swarm[5]
+        .encrypt_group_mavlink(105, 1, &Heartbeat::new_quadrotor_active())
+        .unwrap();
+    for i in 0..5 {
+        assert!(matches!(swarm[i].decrypt_group_mavlink(&msg_all6), BeeKemDecryptStatus::Ok { sender_leaf: 5, .. }));
+    }
+    let (_, op_tier1_from_4) = swarm[4].create_update(0, 0).unwrap();
+    assert_ne!(parse_op(&op_tier1_from_4).unwrap().op_flags & OP_FLAG_AUTH_PQ_HMAC, 0);
+    broadcast_op_to(&mut swarm, &[0, 1, 2, 3, 5], &op_tier1_from_4);
+    for i in 0..6 {
+        assert_eq!(swarm[i].tree_hash(), swarm[4].tree_hash());
+    }
+}
+
+/// 14. 16-Byte `BKN1` Selective Chunk-Bitmap NACK Recovery on Tier-2 ML-DSA-44 Leave (31 chunks)!
+///     Simulates 16% packet loss (5/31 chunks dropped) and proves ONLY the 5 missing chunks are
+///     retransmitted instead of all 31 (`-83.9%` retransmission airtime)!
+#[test]
+fn test_bkn1_selective_chunk_nack_recovery_on_mldsa_leave() {
+    use sec_mavlink::crypto::beekem::{BeeKemReassembler, NACK_LEN};
+
+    let (mut swarm, _, _, _) =
+        create_test_beekem_swarm(0xBE34, 8, BeeKemMode::PqDualTier, CipherSuite::ChaCha20Poly1305);
+
+    let (_, op_ban) = swarm[0].create_update(0, 1u16 << 7).unwrap();
+    let chunks = packetize_beekem(&op_ban);
+    assert!(chunks.len() >= 25, "ML-DSA-44 Leave should span ~31 chunks");
+
+    let dropped = [0usize, 5, 11, 19, chunks.len() - 1];
+    let mut rx = BeeKemReassembler::new();
+    for (idx, chunk) in chunks.iter().enumerate() {
+        if dropped.contains(&idx) {
+            continue;
+        }
+        assert!(rx.feed(chunk).is_none());
+    }
+    assert!(rx.is_incomplete());
+
+    // Receiver sends ONE 16-byte BKN1 Selective NACK
+    let nack = rx.build_chunk_nack().expect("incomplete reassembler must emit BKN1");
+    assert_eq!(nack.len(), NACK_LEN);
+    let (gid, ftag, total, missing_mask) =
+        BeeKemReassembler::parse_chunk_nack(&nack).expect("parse BKN1");
+    assert_eq!(gid, 0xBE34);
+    assert_eq!(total as usize, chunks.len());
+    assert_eq!(missing_mask.count_ones() as usize, dropped.len());
+
+    // Sender selectively retransmits ONLY the 5 missing chunks!
+    let resent = BeeKemReassembler::select_missing_chunks(&op_ban, ftag, total, missing_mask);
+    assert_eq!(resent.len(), dropped.len());
+
+    let mut reassembled = None;
+    for pkt in &resent {
+        if let Some(done) = rx.feed(pkt) {
+            reassembled = Some(done);
+        }
+    }
+    let full = reassembled.expect("Selective BKN1 NACK must complete exact reassembly!");
+    assert_eq!(full, op_ban);
+    assert!(matches!(
+        swarm[1].process_op(&full).unwrap(),
+        ApplyOpOutcome::Applied { decrypted_root: true, .. }
+    ));
+}
+
+/// 15. Security Hardening Regression (EGM Audit):
+///     (a) Rejects revoked sender's `BKB1` beacon;
+///     (b) Rejects `OP_FLAG_JOIN` attempting to overwrite an already-joined active leaf;
+///     (c) Rejects structural Post-Change Merge even if attacker clears `OP_FLAG_MERGE` bit `0x02`!
+#[test]
+fn test_egm_hardening_beacon_revoke_join_overwrite_and_structural_merge_downgrade() {
+    use ed25519_dalek::{Signer, SigningKey};
+    use sec_mavlink::crypto::beekem::{
+        compute_pq_hmac, create_test_beekem_swarm_partial, derive_mldsa_from_seed,
+        derive_mlkem_from_seed, derive_reunion_key_from_root, derive_x25519_from_seed,
+        genesis_op_id, hkdf_expand_32, root_node, OP_FLAG_AUTH_PQ_HMAC, OP_FLAG_MERGE,
+    };
+    use sha2::{Digest, Sha256};
+
+    // (a) Revoked sender's BKB1 beacon MUST be rejected
+    let (mut sw, ed_seeds, _, _) =
+        create_test_beekem_swarm(0xBE35, 8, BeeKemMode::PqDualTier, CipherSuite::ChaCha20Poly1305);
+    let beacon7 = sw[7].create_beacon(0x00FF);
+    assert!(sw[0].process_beacon(&beacon7).is_ok());
+    let (_, op_ban7) = sw[0].create_update(0, 1u16 << 7).unwrap();
+    sw[1].process_op(&op_ban7).unwrap();
+    assert!(sw[1].process_beacon(&beacon7).is_err(), "Revoked leaf #7 beacon must be rejected!");
+
+    // (b) Structural anti-downgrade: clearing OP_FLAG_MERGE on a 2-parent merge while reunion_dirty=true MUST fail!
+    let init_mask = mask_of(&[0, 1, 2, 3]);
+    let (mut sw2, ed2, ls2, init_sec2) = create_test_beekem_swarm_partial(
+        0xBE36,
+        8,
+        init_mask,
+        BeeKemMode::PqDualTier,
+        CipherSuite::ChaCha20Poly1305,
+    );
+    let gen_id2 = genesis_op_id(0xBE36, 8, &init_sec2);
+    let mut rinfo = [0u8; 17];
+    rinfo[0..16].copy_from_slice(b"BEEKEM-INIT-NODE");
+    rinfo[16] = root_node(8) as u8;
+    let gen_reun_key =
+        derive_reunion_key_from_root(0xBE36, &gen_id2, &hkdf_expand_32(&init_sec2, &rinfo));
+    let (_, op_a) = sw2[0].create_update(mask_of(&[2, 3]), 0).unwrap();
+    sw2[1].process_op(&op_a).unwrap();
+    let (_, op_b) = sw2[2].create_update(mask_of(&[0, 1]), 0).unwrap();
+    sw2[3].process_op(&op_b).unwrap();
+    // Admit #4 into A -> sets reunion_dirty = true on A (while Genesis reunion_auth_key is still intact!)
+    let pk4_ed = SigningKey::from_bytes(&ed2[4]).verifying_key().to_bytes();
+    let (_, pk4_x) = derive_x25519_from_seed(&ls2[4]);
+    let pk4_kem = *derive_mlkem_from_seed(&ls2[4]).encapsulation_key().as_bytes();
+    let pk4_dsa = *derive_mldsa_from_seed(&ed2[4]).verifying_key().as_bytes();
+    let (_, op_j4) = sw2[0]
+        .create_join_op(4, pk4_ed, pk4_x, Some(&pk4_kem), Some(&pk4_dsa), mask_of(&[2, 3]))
+        .unwrap();
+    sw2[1].process_op(&op_j4).unwrap();
+    sw2[0].process_op(&op_b).unwrap();
+    sw2[1].process_op(&op_b).unwrap();
+    assert!(sw2[1].reunion_dirty);
+
+    // Craft a real 2-parent Tier-2 merge op, strip its ML-DSA-44 trailer, clear OP_FLAG_MERGE,
+    // set OP_FLAG_AUTH_PQ_HMAC, and re-sign with valid Ed25519 + valid PQ-HMAC!
+    let (_, legit_t2_merge) = sw2[0].create_update(0, 0).unwrap();
+    let body_len = legit_t2_merge.len() - 64 - 2420;
+    let mut forged_body = legit_t2_merge[..body_len].to_vec();
+    forged_body[7] &= !(OP_FLAG_MERGE | 0x20); // clear OP_FLAG_MERGE & OP_FLAG_AUTH_MLDSA
+    forged_body[7] |= OP_FLAG_AUTH_PQ_HMAC;
+    let mut sh = Sha256::new();
+    sh.update(b"BEEKEM-SIGN-V1");
+    sh.update(&forged_body);
+    let sig = SigningKey::from_bytes(&ed2[0]).sign(&sh.finalize()).to_bytes();
+    let mac = compute_pq_hmac(&gen_reun_key, &forged_body);
+    let mut forged = forged_body;
+    forged.extend_from_slice(&sig);
+    forged.extend_from_slice(&mac);
+    assert!(
+        sw2[1].process_op(&forged).is_err(),
+        "Clearing OP_FLAG_MERGE on a 2-parent post-change merge must still fail anti-downgrade!"
+    );
+
+    // (c) Overwriting an already-joined active leaf via OP_FLAG_JOIN must be rejected on receivers!
+    let (_, op_j5) = sw2[1]
+        .create_join_op(5, pk4_ed, pk4_x, Some(&pk4_kem), Some(&pk4_dsa), 0)
+        .unwrap();
+    let mut bad_join = op_j5.clone();
+    // Locate join_leaf byte right before the 2,176-B join keys + 64-B Ed25519 + 2,420-B ML-DSA-44
+    let jleaf_pos = bad_join.len() - 2420 - 64 - 2177;
+    assert_eq!(bad_join[jleaf_pos], 5);
+    bad_join[jleaf_pos] = 0; // Attempt to overwrite Leader #0!
+    let jbody_len = bad_join.len() - 64 - 2420;
+    let mut sh2 = Sha256::new();
+    sh2.update(b"BEEKEM-SIGN-V1");
+    sh2.update(&bad_join[..jbody_len]);
+    let d2 = sh2.finalize();
+    let sig2 = SigningKey::from_bytes(&ed2[1]).sign(&d2).to_bytes();
+    let dsa2 = derive_mldsa_from_seed(&ed2[1]).sign_deterministic(&d2);
+    bad_join[jbody_len..jbody_len + 64].copy_from_slice(&sig2);
+    bad_join[jbody_len + 64..].copy_from_slice(&dsa2);
+    assert!(
+        sw2[0].process_op(&bad_join).is_err(),
+        "OP_FLAG_JOIN targeting already-joined Leader #0 must be rejected!"
+    );
+    let _ = ed_seeds;
+}

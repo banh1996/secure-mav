@@ -24,12 +24,14 @@
 
 use crate::crc::crc_accumulate_buffer;
 use crate::crypto::aead::{AeadEngine, CipherSuite, CryptoError};
+use crate::crypto::ml_dsa::{self, MlDsaSigningKey, MlDsaVerifyingKey};
 use crate::crypto::ml_kem::{self, MlKemEncapsulationKey, MlKemKeypair};
 use crate::crypto::replay::AntiReplayFilter;
 use crate::frame::{MAVLINK_INCOMPAT_FLAG_SECURE, MAVLINK_V2_MAGIC, SEC_ENCRYPTED_CONTAINER_MSG_ID};
 use crate::messages::standard::MavlinkPayload;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -37,6 +39,8 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret as X25519StaticSecret};
 use zeroize::Zeroize;
+
+type HmacSha256 = Hmac<Sha256>;
 
 pub const MAX_LEAVES: usize = 16;
 pub const MAX_NODES: usize = 2 * MAX_LEAVES - 1; // 31
@@ -54,6 +58,7 @@ pub const BK_GROUP_HEADER_LEN: usize = 16; // gid(2) + key_id(4) + flags_cipher(
 pub const MAGIC_BK_OP: &[u8; 4] = b"BKO1";
 pub const MAGIC_BK_BEACON: &[u8; 4] = b"BKB1";
 pub const MAGIC_BK_SYNC_REQ: &[u8; 4] = b"BKQ1";
+pub const MAGIC_BK_NACK: &[u8; 4] = b"BKN1";
 pub const MAGIC_CHUNK: &[u8; 2] = b"SC";
 
 pub const CHUNK_HEADER_LEN: usize = 8; // "SC"(2) + gid(2) + idx(1) + total(1) + last_len(1) + frame_tag(1)
@@ -63,6 +68,9 @@ pub const MAX_CHUNKS: usize = 64;
 pub const OP_FLAG_PARTITION_SPLIT: u8 = 0x01;
 pub const OP_FLAG_MERGE: u8 = 0x02;
 pub const OP_FLAG_REVOKE: u8 = 0x04;
+pub const OP_FLAG_JOIN: u8 = 0x08;
+pub const OP_FLAG_AUTH_PQ_HMAC: u8 = 0x10; // Tier-1 Lightweight PQ Auth (+32 B HMAC-SHA256)
+pub const OP_FLAG_AUTH_MLDSA: u8 = 0x20;   // Tier-2 Full NIST PQ Auth (+2,420 B ML-DSA-44)
 
 /// Shared `op_eph_x25519_pk[32]` is encoded ONCE per `BKO1` (when `n_cts > 0`),
 /// saving `(n_cts - 1) * 32 B` on the wire and `(n_cts - 1)` X25519 keygens on ESP32!
@@ -71,7 +79,12 @@ pub const CLASSICAL_PK_ENTRY_LEN: usize = 1 + 32; // 33 B
 pub const PQ_HYBRID_PK_NONROOT_LEN: usize = 1 + 32 + ml_kem::EK_BYTES; // 833 B
 pub const PQ_HYBRID_PK_ROOT_LEN: usize = 1 + 32; // 33 B (Rootless mlkem_ek optimization: -800 B!)
 pub const PQ_HYBRID_CT_ENTRY_LEN: usize = 1 + 1 + 4 + ml_kem::CT_BYTES + 32; // 806 B
+pub const JOIN_PAYLOAD_CLASSICAL_LEN: usize = 1 + 32 + 32; // 65 B
+pub const JOIN_PAYLOAD_PQ_HYBRID_LEN: usize = 1 + 32 + 32 + ml_kem::EK_BYTES; // 865 B
+pub const JOIN_PAYLOAD_PQ_DUAL_TIER_LEN: usize = 1 + 32 + 32 + ml_kem::EK_BYTES + ml_dsa::PK_BYTES; // 2,177 B
+pub const PQ_HMAC_LEN: usize = 32;
 pub const SYNC_REQ_LEN: usize = 24;
+pub const NACK_LEN: usize = 16; // "BKN1"(4) + gid(2) + frame_tag(1) + total_chunks(1) + missing_mask(8)
 
 pub type OpId = [u8; OP_ID_LEN];
 pub type KeyId = [u8; KEY_ID_LEN];
@@ -83,6 +96,10 @@ pub enum BeeKemMode {
     Classical = 1,
     /// Phase 2: Minimalist Post-Quantum Hybrid (ML-KEM-512 + X25519 + Ed25519, Rootless ek)
     PqHybrid = 2,
+    /// Phase 3: Risk-Adaptive Dual-Tier Post-Quantum Hybrid:
+    /// - Tier 1 (Update / Split / Normal Merge): Ed25519 (64 B) + 32-B PQ-HMAC(reunion_auth_key_PQ)
+    /// - Tier 2 (Leave/Revoke / Dynamic Join / Post-Change Merge): Ed25519 (64 B) + FIPS 204 ML-DSA-44 (2,420 B)
+    PqDualTier = 3,
 }
 
 impl BeeKemMode {
@@ -90,14 +107,24 @@ impl BeeKemMode {
         match v {
             1 => Some(Self::Classical),
             2 => Some(Self::PqHybrid),
+            3 => Some(Self::PqDualTier),
             _ => None,
         }
+    }
+
+    pub fn is_pq(self) -> bool {
+        matches!(self, Self::PqHybrid | Self::PqDualTier)
+    }
+
+    pub fn is_dual_tier(self) -> bool {
+        self == Self::PqDualTier
     }
 
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Classical => "classical",
             Self::PqHybrid => "pq-hybrid",
+            Self::PqDualTier => "pq-dual-tier",
         }
     }
 }
@@ -284,6 +311,60 @@ pub fn derive_mlkem_from_seed(node_seed: &[u8; 32]) -> MlKemKeypair {
     kp
 }
 
+/// Derive deterministic 32-byte FIPS 204 ML-DSA-44 seed `xi` from a leaf's 32-byte Ed25519 seed.
+pub fn derive_mldsa_seed(ed25519_seed: &[u8; 32]) -> [u8; ml_dsa::SEED_BYTES] {
+    hkdf_expand_32(ed25519_seed, b"BEEKEM-MLDSA44-SEED")
+}
+
+/// Expand transient FIPS 204 `ML-DSA-44` signing keypair from an Ed25519 seed (0 B idle sk on ESP32).
+pub fn derive_mldsa_from_seed(ed25519_seed: &[u8; 32]) -> MlDsaSigningKey {
+    let mut xi = derive_mldsa_seed(ed25519_seed);
+    let sk = MlDsaSigningKey::from_seed(&xi);
+    xi.zeroize();
+    sk
+}
+
+/// Derive 256-bit `reunion_auth_key_PQ` from a unified PQ `root_secret` (Genesis `init_secret`
+/// or a converged Tier-2 `ML-DSA-44` membership change / Post-Change Merge).
+/// Because every active member (including newly joined drones!) decrypts `root_secret` via
+/// `ML-KEM-512 + X25519` while revoked members cannot, this synchronizes Tier-1 `PQ-HMAC`
+/// across all legitimate members with 0-op Post-Compromise Security and zero extra wire bytes!
+pub fn derive_reunion_key_from_root(
+    group_id: u16,
+    op_id: &OpId,
+    root_secret: &[u8; 32],
+) -> [u8; 32] {
+    let prk = hkdf_extract(b"BEEKEM-REUN-SALT", root_secret);
+    let mut info = [0u8; 32];
+    info[0..14].copy_from_slice(b"BEEKEM-REUN-K1");
+    info[14..16].copy_from_slice(&group_id.to_be_bytes());
+    info[16..32].copy_from_slice(op_id);
+    hkdf_expand_32(&prk, &info)
+}
+
+/// Compute Tier-1 32-byte post-quantum authenticator `HMAC-SHA256(reunion_auth_key_PQ, body)`.
+pub fn compute_pq_hmac(reunion_key: &[u8; 32], op_body: &[u8]) -> [u8; PQ_HMAC_LEN] {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(reunion_key).expect("32-byte HMAC key");
+    mac.update(b"BEEKEM-PQHMAC-V1");
+    mac.update(op_body);
+    let res = mac.finalize().into_bytes();
+    let mut out = [0u8; PQ_HMAC_LEN];
+    out.copy_from_slice(&res);
+    out
+}
+
+/// Deterministic `OpId` assigned to a dynamically joined leaf's initial key version prior to `Op_Add`.
+pub fn join_leaf_init_op_id(group_id: u16, join_leaf: u8) -> OpId {
+    let mut h = Sha256::new();
+    h.update(b"BEEKEM-JOIN-LEAF");
+    h.update(group_id.to_be_bytes());
+    h.push_byte(join_leaf);
+    let d = h.finalize();
+    let mut id = [0u8; OP_ID_LEN];
+    id.copy_from_slice(&d[0..OP_ID_LEN]);
+    id
+}
+
 /// Derive `(x25519_pk, optional_mlkem_ek)` for a ratchet tree node.
 /// Rootless `mlkem_ek` optimization: when `is_root == true`, `mlkem_ek` is omitted (`Vec::new()`),
 /// saving `800 B` of RAM and `800 B` (`3.4` ESP-NOW chunks) on every `BKO1` op with zero security loss!
@@ -294,41 +375,13 @@ pub fn derive_node_pubkeys(
 ) -> ([u8; 32], Vec<u8>) {
     let (mut xsk, xpk) = derive_x25519_from_seed(node_seed);
     xsk.zeroize();
-    let mlkem_ek = if mode == BeeKemMode::PqHybrid && !is_root {
+    let mlkem_ek = if mode.is_pq() && !is_root {
         let kp = derive_mlkem_from_seed(node_seed);
         kp.encapsulation_key().as_bytes().to_vec()
     } else {
         Vec::new()
     };
     (xpk, mlkem_ek)
-}
-
-/// Seal a 32-byte `path_secret` using Hybrid `X25519 + ML-KEM-512` (`eph_pk[32], mlkem_ct[768], masked[32]`).
-pub fn seal_hybrid_secret(
-    group_id: u16,
-    target_node: u8,
-    target_op_prefix: &[u8; 4],
-    target_xpk: &[u8; 32],
-    target_mlkem_ek: &[u8],
-    secret: &[u8; 32],
-) -> Result<([u8; 32], [u8; ml_kem::CT_BYTES], [u8; 32]), CryptoError> {
-    let mut eph_bytes = [0u8; 32];
-    let mut mlkem_m = [0u8; 32];
-    OsRng.fill_bytes(&mut eph_bytes);
-    OsRng.fill_bytes(&mut mlkem_m);
-    let res = seal_hybrid_secret_deterministic(
-        group_id,
-        target_node,
-        target_op_prefix,
-        target_xpk,
-        target_mlkem_ek,
-        secret,
-        &eph_bytes,
-        &mlkem_m,
-    );
-    eph_bytes.zeroize();
-    mlkem_m.zeroize();
-    res
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -441,26 +494,6 @@ pub fn unseal_hybrid_secret(
     }
     mask.zeroize();
     Ok(secret)
-}
-
-/// Seal a 32-byte `path_secret` to a target node's X25519 public key (64 B: `eph_pk || masked`).
-pub fn seal_x25519_secret(
-    group_id: u16,
-    target_node: u8,
-    target_op_prefix: &[u8; 4],
-    target_xpk: &[u8; 32],
-    secret: &[u8; 32],
-) -> ([u8; 32], [u8; 32]) {
-    let mut eph_bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut eph_bytes);
-    seal_x25519_secret_with_eph(
-        group_id,
-        target_node,
-        target_op_prefix,
-        target_xpk,
-        secret,
-        &eph_bytes,
-    )
 }
 
 pub fn seal_x25519_secret_with_eph(
@@ -619,13 +652,11 @@ pub struct BeeKemNode {
     /// Active concurrent versions at this node (1 = unconflicted, >1 = Conflict Set, 0 = blank).
     pub versions: Vec<NodeVersion>,
     pub ed25519_pk: [u8; 32], // populated for leaf nodes only
+    /// `1,312 B` NIST FIPS 204 `ML-DSA-44` verifying key (populated for leaves in `PqDualTier`).
+    pub mldsa_pk: Vec<u8>,
 }
 
 impl BeeKemNode {
-    pub fn is_blank(&self) -> bool {
-        self.versions.is_empty()
-    }
-
     pub fn is_conflicted(&self) -> bool {
         self.versions.len() > 1
     }
@@ -731,6 +762,17 @@ pub struct BkPathCiphertext {
 }
 
 #[derive(Debug, Clone)]
+pub struct BkJoinPayload {
+    pub join_leaf: u8,
+    pub ed25519_pk: [u8; 32],
+    pub x25519_pk: [u8; 32],
+    /// `800 B` in `PqHybrid`/`PqDualTier`; empty in `Classical`.
+    pub mlkem_ek: Vec<u8>,
+    /// `1,312 B` in `PqDualTier`; empty in `Classical`/`PqHybrid`.
+    pub mldsa_pk: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
 pub struct BeeKemOp {
     pub op_id: OpId,
     pub group_id: u16,
@@ -745,7 +787,13 @@ pub struct BeeKemOp {
     /// Shared per-op ephemeral X25519 public key (`Some` iff `!ciphertexts.is_empty()`).
     pub op_eph_x25519_pk: Option<[u8; 32]>,
     pub ciphertexts: Vec<BkPathCiphertext>,
+    /// Optional dynamic mid-flight Join payload (`Some` iff `OP_FLAG_JOIN` is set).
+    pub join_payload: Option<BkJoinPayload>,
     pub signature: [u8; 64],
+    /// Tier-1 32-B PQ-HMAC (`Some` iff `OP_FLAG_AUTH_PQ_HMAC` is set).
+    pub pq_hmac: Option<[u8; PQ_HMAC_LEN]>,
+    /// Tier-2 2,420-B FIPS 204 ML-DSA-44 signature (`Some` iff `OP_FLAG_AUTH_MLDSA` is set).
+    pub mldsa_sig: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone)]
@@ -819,6 +867,8 @@ pub struct BeeKemMember {
     pub in_group: bool,
 
     pub lamport: u32,
+    /// Monotonic CRDT OR-set of ever-admitted leaves (default = `all_leaves_mask(num_leaves)`).
+    pub joined_mask: u16,
     pub revoked_mask: u16,
 
     /// Compact BeeKEM ratchet tree (`2 * num_leaves - 1` nodes) with Conflict Sets.
@@ -832,6 +882,14 @@ pub struct BeeKemMember {
 
     /// Long-term Ed25519 identity key (sealed in KeyVault Arena 4 on ESP32).
     ed25519_sk: SigningKey,
+    /// Long-term 32-B FIPS 204 ML-DSA-44 seed `xi` (sealed in KeyVault Arena 9 on ESP32; 0 B idle sk).
+    mldsa_seed: [u8; ml_dsa::SEED_BYTES],
+    /// Tier-1 256-bit `reunion_auth_key_PQ` for `+32 B` Split/Update/Normal-Merge authentication.
+    reunion_auth_key: [u8; 32],
+    /// True once this member holds the swarm's current converged `reunion_auth_key_PQ`.
+    pub has_reunion_key: bool,
+    /// True after a partition-time `Join` or `Revoke` until the next converged Tier-2 Post-Change Merge.
+    pub reunion_dirty: bool,
     /// Seed-vaulted direct-path secrets per level `[0..depth-1]` (Arenas 5..8 on ESP32).
     /// Primary entry + small transient conflict cache wiped once conflicts resolve.
     level_secrets: [Vec<DirectPathSecretEntry>; MAX_DEPTH],
@@ -887,29 +945,92 @@ impl BeeKemMember {
         all_leaf_mlkem_eks: Option<&[[u8; ml_kem::EK_BYTES]]>,
         initial_secret: &[u8; 32],
     ) -> Result<Self, CryptoError> {
+        Self::new_from_mission_roster_full(
+            group_id,
+            num_leaves,
+            all_leaves_mask(num_leaves),
+            leaf_idx,
+            mode,
+            cipher,
+            my_ed25519_seed,
+            my_leaf_seed,
+            all_ed25519_pks,
+            all_leaf_x25519_pks,
+            all_leaf_mlkem_eks,
+            None,
+            initial_secret,
+        )
+    }
+
+    /// Initialize a BeeKEM member with full control over `initial_active_mask` (leaving
+    /// unpopulated reinforcement slots blank for mid-flight `OP_FLAG_JOIN`!) and optional
+    /// NIST FIPS 204 `ML-DSA-44` verifying keys (`BeeKemMode::PqDualTier`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_from_mission_roster_full(
+        group_id: u16,
+        num_leaves: usize,
+        initial_active_mask: u16,
+        leaf_idx: usize,
+        mode: BeeKemMode,
+        cipher: CipherSuite,
+        my_ed25519_seed: [u8; 32],
+        my_leaf_seed: [u8; 32],
+        all_ed25519_pks: &[[u8; 32]],
+        all_leaf_x25519_pks: &[[u8; 32]],
+        all_leaf_mlkem_eks: Option<&[[u8; ml_kem::EK_BYTES]]>,
+        all_leaf_mldsa_pks: Option<&[[u8; ml_dsa::PK_BYTES]]>,
+        initial_secret: &[u8; 32],
+    ) -> Result<Self, CryptoError> {
         if !is_valid_swarm_size(num_leaves) || leaf_idx >= num_leaves {
             return Err(CryptoError::HandshakeFailed("Invalid BeeKEM swarm size/leaf".into()));
         }
+        let all_mask = all_leaves_mask(num_leaves);
+        let active_mask = initial_active_mask & all_mask;
+        let is_joining_outside = (active_mask & (1u16 << leaf_idx)) == 0;
         if all_ed25519_pks.len() < num_leaves || all_leaf_x25519_pks.len() < num_leaves {
             return Err(CryptoError::HandshakeFailed("Incomplete mission roster".into()));
         }
-        let pq_eks = if mode == BeeKemMode::PqHybrid {
+        let pq_eks = if mode.is_pq() {
             let eks = all_leaf_mlkem_eks.ok_or_else(|| {
-                CryptoError::HandshakeFailed("PQ-Hybrid requires leaf ML-KEM-512 roster".into())
+                CryptoError::HandshakeFailed("PQ modes require leaf ML-KEM-512 roster".into())
             })?;
             if eks.len() < num_leaves {
                 return Err(CryptoError::HandshakeFailed(
                     "Incomplete ML-KEM-512 mission roster".into(),
                 ));
             }
-            for ek in &eks[..num_leaves] {
-                if MlKemEncapsulationKey::from_bytes(ek).is_none() {
-                    return Err(CryptoError::HandshakeFailed(
-                        "Invalid leaf ML-KEM-512 ek in roster".into(),
-                    ));
+            for i in 0..num_leaves {
+                if (active_mask & (1u16 << i)) != 0 || i == leaf_idx {
+                    if MlKemEncapsulationKey::from_bytes(&eks[i]).is_none() {
+                        return Err(CryptoError::HandshakeFailed(
+                            "Invalid leaf ML-KEM-512 ek in roster".into(),
+                        ));
+                    }
                 }
             }
             Some(eks)
+        } else {
+            None
+        };
+        let dsa_pks = if mode.is_dual_tier() {
+            let pks = all_leaf_mldsa_pks.ok_or_else(|| {
+                CryptoError::HandshakeFailed("PQ-DualTier requires leaf ML-DSA-44 roster".into())
+            })?;
+            if pks.len() < num_leaves {
+                return Err(CryptoError::HandshakeFailed(
+                    "Incomplete ML-DSA-44 mission roster".into(),
+                ));
+            }
+            for i in 0..num_leaves {
+                if (active_mask & (1u16 << i)) != 0 || i == leaf_idx {
+                    if MlDsaVerifyingKey::from_bytes(&pks[i]).is_none() {
+                        return Err(CryptoError::HandshakeFailed(
+                            "Invalid leaf ML-DSA-44 pk in roster".into(),
+                        ));
+                    }
+                }
+            }
+            Some(pks)
         } else {
             None
         };
@@ -919,10 +1040,16 @@ impl BeeKemMember {
         let rnode = root_node(num_leaves);
         let mut nodes: Vec<BeeKemNode> = (0..total_nodes).map(|_| BeeKemNode::default()).collect();
 
-        // Populate leaves at genesis
+        // Populate ONLY initially active leaves at genesis (blank slots stay empty = 0 B PQ heap!)
         for i in 0..num_leaves {
+            if (active_mask & (1u16 << i)) == 0 {
+                continue;
+            }
             let n = leaf_to_node(i);
             nodes[n].ed25519_pk = all_ed25519_pks[i];
+            if let Some(pks) = dsa_pks {
+                nodes[n].mldsa_pk = pks[i].to_vec();
+            }
             let mlkem_ek = match pq_eks {
                 Some(eks) => eks[i].to_vec(),
                 None => Vec::new(),
@@ -936,19 +1063,33 @@ impl BeeKemMember {
             });
         }
 
-        // Populate balanced internal nodes deterministically at pre-flight genesis
+        // Populate balanced internal nodes for subtrees that contain active genesis members
         let d = tree_depth(num_leaves);
         let my_dp = direct_path(leaf_idx, num_leaves);
         let mut level_secrets: [Vec<DirectPathSecretEntry>; MAX_DEPTH] =
             core::array::from_fn(|_| Vec::new());
-        level_secrets[0].push(DirectPathSecretEntry {
-            op_id: gen_id,
-            node_idx: leaf_to_node(leaf_idx),
-            seed: my_leaf_seed,
-        });
+        if is_joining_outside {
+            // Reinforcement UAV joining mid-flight: holds ONLY its own leaf seed tagged with
+            // deterministic `join_leaf_init_op_id`, ZERO genesis internal secrets or traffic keys!
+            level_secrets[0].push(DirectPathSecretEntry {
+                op_id: join_leaf_init_op_id(group_id, leaf_idx as u8),
+                node_idx: leaf_to_node(leaf_idx),
+                seed: my_leaf_seed,
+            });
+        } else {
+            level_secrets[0].push(DirectPathSecretEntry {
+                op_id: gen_id,
+                node_idx: leaf_to_node(leaf_idx),
+                seed: my_leaf_seed,
+            });
+        }
 
         let mut root_secret = [0u8; 32];
         for p in (1..total_nodes).step_by(2) {
+            let cov = active_mask & subtree_leaf_mask(p);
+            if cov == 0 {
+                continue;
+            }
             let mut info = [0u8; 17];
             info[0..16].copy_from_slice(b"BEEKEM-INIT-NODE");
             info[16] = p as u8;
@@ -960,28 +1101,35 @@ impl BeeKemMember {
                 x25519_pk: xpk,
                 mlkem_ek,
                 author_leaf: 0,
-                covered_mask: subtree_leaf_mask(p),
+                covered_mask: cov,
             });
             if is_root {
                 root_secret = p_seed;
-            } else if let Some(dp_pos) = my_dp[..d.saturating_sub(1)].iter().position(|&x| x == p) {
-                level_secrets[dp_pos + 1].push(DirectPathSecretEntry {
-                    op_id: gen_id,
-                    node_idx: p,
-                    seed: p_seed,
-                });
+            } else if !is_joining_outside {
+                if let Some(dp_pos) = my_dp[..d.saturating_sub(1)].iter().position(|&x| x == p) {
+                    level_secrets[dp_pos + 1].push(DirectPathSecretEntry {
+                        op_id: gen_id,
+                        node_idx: p,
+                        seed: p_seed,
+                    });
+                }
             }
         }
 
-        let (data_key, salt) = derive_root_traffic_key(group_id, &gen_id, &root_secret);
         let mut key_ring: [CausalKeySlot; MAX_ACTIVE_KEYS] =
             core::array::from_fn(|_| CausalKeySlot::empty());
-        key_ring[0].valid = true;
-        key_ring[0].op_id = gen_id;
-        key_ring[0].key_id = key_id_from_op(&gen_id);
-        key_ring[0].lamport = 0;
-        key_ring[0].data_key = data_key;
-        key_ring[0].key_salt = salt;
+        let mut reunion_auth_key = [0u8; 32];
+        if !is_joining_outside {
+            let (data_key, salt) = derive_root_traffic_key(group_id, &gen_id, &root_secret);
+            key_ring[0].valid = true;
+            key_ring[0].op_id = gen_id;
+            key_ring[0].key_id = key_id_from_op(&gen_id);
+            key_ring[0].lamport = 0;
+            key_ring[0].data_key = data_key;
+            key_ring[0].key_salt = salt;
+            reunion_auth_key = derive_reunion_key_from_root(group_id, &gen_id, &root_secret);
+        }
+        root_secret.zeroize();
 
         let dag = vec![DagEntry {
             op_id: gen_id,
@@ -991,20 +1139,27 @@ impl BeeKemMember {
             raw_op: Vec::new(),
         }];
 
+        let mldsa_seed = derive_mldsa_seed(&my_ed25519_seed);
+
         Ok(Self {
             group_id,
             num_leaves,
             leaf_idx,
             mode,
             cipher,
-            in_group: true,
+            in_group: !is_joining_outside,
             lamport: 0,
+            joined_mask: active_mask,
             revoked_mask: 0,
             nodes,
             heads: vec![gen_id],
             dag,
             pending: Vec::new(),
             ed25519_sk: SigningKey::from_bytes(&my_ed25519_seed),
+            mldsa_seed,
+            reunion_auth_key,
+            has_reunion_key: !is_joining_outside,
+            reunion_dirty: false,
             level_secrets,
             key_ring,
             active_tx_op_id: gen_id,
@@ -1057,6 +1212,12 @@ impl BeeKemMember {
             h.update([x as u8, nd.versions.len() as u8]);
             h.update(nd.ed25519_pk);
             h.update(self.revoked_mask.to_be_bytes());
+            if self.mode.is_dual_tier() {
+                h.update(self.joined_mask.to_be_bytes());
+                if !nd.mldsa_pk.is_empty() {
+                    h.update(Sha256::digest(&nd.mldsa_pk));
+                }
+            }
             for v in &nd.versions {
                 h.update(v.op_id);
                 h.update(v.x25519_pk);
@@ -1264,18 +1425,90 @@ impl BeeKemMember {
         absent_mask: u16,
         add_revoked_mask: u16,
     ) -> Result<(OpId, Vec<u8>), CryptoError> {
+        self.create_op_internal(absent_mask, add_revoked_mask, None)
+    }
+
+    /// Admit a brand-new reinforcement UAV mid-flight into a currently blank leaf slot (`OP_FLAG_JOIN`).
+    /// In `BeeKemMode::PqDualTier`, automatically escalates to Tier-2 `Ed25519 + ML-DSA-44` authentication
+    /// and seals a fresh `ML-KEM-512 + X25519` ciphertext to `join_leaf` inside `Op_Add` while preserving
+    /// strict pre-join & cross-partition Backward Secrecy!
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_join_op(
+        &mut self,
+        join_leaf: usize,
+        join_ed25519_pk: [u8; 32],
+        join_x25519_pk: [u8; 32],
+        join_mlkem_ek: Option<&[u8]>,
+        join_mldsa_pk: Option<&[u8]>,
+        absent_mask: u16,
+    ) -> Result<(OpId, Vec<u8>), CryptoError> {
+        if join_leaf >= self.num_leaves {
+            return Err(CryptoError::HandshakeFailed("Join leaf out of bounds".into()));
+        }
+        if (self.joined_mask & (1u16 << join_leaf)) != 0 || self.is_revoked(join_leaf) {
+            return Err(CryptoError::HandshakeFailed(
+                "Join leaf already admitted or permanently revoked".into(),
+            ));
+        }
+        let mlkem_ek = if self.mode.is_pq() {
+            let ek = join_mlkem_ek.ok_or_else(|| {
+                CryptoError::HandshakeFailed("PQ join requires 800-B ML-KEM-512 ek".into())
+            })?;
+            if MlKemEncapsulationKey::from_bytes(ek).is_none() {
+                return Err(CryptoError::HandshakeFailed("Invalid join ML-KEM-512 ek".into()));
+            }
+            ek.to_vec()
+        } else {
+            Vec::new()
+        };
+        let mldsa_pk = if self.mode.is_dual_tier() {
+            let pk = join_mldsa_pk.ok_or_else(|| {
+                CryptoError::HandshakeFailed("PQ-DualTier join requires 1,312-B ML-DSA-44 pk".into())
+            })?;
+            if MlDsaVerifyingKey::from_bytes(pk).is_none() {
+                return Err(CryptoError::HandshakeFailed("Invalid join ML-DSA-44 pk".into()));
+            }
+            pk.to_vec()
+        } else {
+            Vec::new()
+        };
+        let jp = BkJoinPayload {
+            join_leaf: join_leaf as u8,
+            ed25519_pk: join_ed25519_pk,
+            x25519_pk: join_x25519_pk,
+            mlkem_ek,
+            mldsa_pk,
+        };
+        self.create_op_internal(absent_mask, 0, Some(jp))
+    }
+
+    fn create_op_internal(
+        &mut self,
+        absent_mask: u16,
+        add_revoked_mask: u16,
+        join_payload: Option<BkJoinPayload>,
+    ) -> Result<(OpId, Vec<u8>), CryptoError> {
         if !self.in_group || self.is_revoked(self.leaf_idx) {
             return Err(CryptoError::HandshakeFailed("Member is revoked / out of group".into()));
         }
         let all_mask = all_leaves_mask(self.num_leaves);
+        let new_joined = match join_payload.as_ref() {
+            Some(jp) => self.joined_mask | (1u16 << jp.join_leaf),
+            None => self.joined_mask,
+        } & all_mask;
         let new_revoked = (self.revoked_mask | add_revoked_mask) & all_mask;
-        let effective_absent = absent_mask & all_mask & !new_revoked;
+        let eligible = new_joined & !new_revoked;
+        let effective_absent = absent_mask & eligible;
         if (new_revoked & (1u16 << self.leaf_idx)) != 0
             || (effective_absent & (1u16 << self.leaf_idx)) != 0
         {
             return Err(CryptoError::HandshakeFailed("Author cannot exclude itself".into()));
         }
-        let target_mask = all_mask & !(new_revoked | effective_absent);
+        let target_mask = eligible & !effective_absent;
+        // Encode all currently unjoined/blank slots alongside partitioned absent members into the
+        // wire `absent_mask` so `target_mask = all_mask & !(op.revoked_mask | op.absent_mask)` is
+        // 100% order-independent (CRDT commutative) across concurrent mid-flight Joins!
+        let wire_absent_mask = (effective_absent | (all_mask & !new_joined)) & !new_revoked;
 
         let mut parents = self.heads.clone();
         parents.sort();
@@ -1284,15 +1517,50 @@ impl BeeKemMember {
             return Err(CryptoError::HandshakeFailed("No causal heads".into()));
         }
 
+        let is_merge = parents.len() > 1 || self.total_conflict_versions() > 0;
+        let is_join = join_payload.is_some();
         let mut op_flags = 0u8;
         if effective_absent != 0 {
             op_flags |= OP_FLAG_PARTITION_SPLIT;
         }
-        if parents.len() > 1 || self.total_conflict_versions() > 0 {
+        if is_merge {
             op_flags |= OP_FLAG_MERGE;
         }
         if add_revoked_mask != 0 {
             op_flags |= OP_FLAG_REVOKE;
+        }
+        if is_join {
+            op_flags |= OP_FLAG_JOIN;
+        }
+
+        // Risk-Adaptive Dual-Tier Hybrid Auth Escalation Policy:
+        //   - Tier 2 (Ed25519 + ML-DSA-44): Mandatory for Leave/Revoke, Dynamic Join,
+        //     Post-Change Merge (`reunion_dirty`), or if author doesn't hold `reunion_auth_key`.
+        //   - Tier 1 (Ed25519 + 32-B PQ-HMAC): Routine Update, Partition Split, Normal Merge!
+        let use_tier2_mldsa = self.mode.is_dual_tier()
+            && (add_revoked_mask != 0 || is_join || (is_merge && self.reunion_dirty) || !self.has_reunion_key);
+        if self.mode.is_dual_tier() {
+            if use_tier2_mldsa {
+                op_flags |= OP_FLAG_AUTH_MLDSA;
+            } else {
+                op_flags |= OP_FLAG_AUTH_PQ_HMAC;
+            }
+        }
+
+        // If admitting a new drone mid-flight, stage its leaf public keys BEFORE copath resolution
+        // so `resolve_node` encapsulates a fresh ML-KEM-512 + X25519 ciphertext directly to it!
+        if let Some(ref jp) = join_payload {
+            let jnode = leaf_to_node(jp.join_leaf as usize);
+            self.nodes[jnode].ed25519_pk = jp.ed25519_pk;
+            self.nodes[jnode].mldsa_pk = jp.mldsa_pk.clone();
+            self.nodes[jnode].versions.clear();
+            self.nodes[jnode].versions.push(NodeVersion {
+                op_id: join_leaf_init_op_id(self.group_id, jp.join_leaf),
+                x25519_pk: jp.x25519_pk,
+                mlkem_ek: jp.mlkem_ek.clone(),
+                author_leaf: jp.join_leaf,
+                covered_mask: 1u16 << jp.join_leaf,
+            });
         }
 
         let new_lamport = self.lamport.saturating_add(1);
@@ -1348,46 +1616,43 @@ impl BeeKemMember {
             let resolved = self.resolve_node(cpath[i], target_mask);
             for (tnode, tver) in resolved {
                 let op_pref = key_id_from_op(&tver.op_id);
-                match self.mode {
-                    BeeKemMode::Classical => {
-                        let (_, masked) = seal_x25519_secret_with_eph(
-                            self.group_id,
-                            tnode as u8,
-                            &op_pref,
-                            &tver.x25519_pk,
-                            &path_secrets[i],
-                            &op_eph_raw,
-                        );
-                        ciphertexts.push(BkPathCiphertext {
-                            target_node: tnode as u8,
-                            path_level: i as u8,
-                            target_op_prefix: op_pref,
-                            mlkem_ct: Vec::new(),
-                            masked_secret: masked,
-                        });
-                    }
-                    BeeKemMode::PqHybrid => {
-                        let mut mlkem_m = [0u8; 32];
-                        OsRng.fill_bytes(&mut mlkem_m);
-                        let (_, mlkem_ct, masked) = seal_hybrid_secret_deterministic(
-                            self.group_id,
-                            tnode as u8,
-                            &op_pref,
-                            &tver.x25519_pk,
-                            &tver.mlkem_ek,
-                            &path_secrets[i],
-                            &op_eph_raw,
-                            &mlkem_m,
-                        )?;
-                        mlkem_m.zeroize();
-                        ciphertexts.push(BkPathCiphertext {
-                            target_node: tnode as u8,
-                            path_level: i as u8,
-                            target_op_prefix: op_pref,
-                            mlkem_ct: mlkem_ct.to_vec(),
-                            masked_secret: masked,
-                        });
-                    }
+                if !self.mode.is_pq() {
+                    let (_, masked) = seal_x25519_secret_with_eph(
+                        self.group_id,
+                        tnode as u8,
+                        &op_pref,
+                        &tver.x25519_pk,
+                        &path_secrets[i],
+                        &op_eph_raw,
+                    );
+                    ciphertexts.push(BkPathCiphertext {
+                        target_node: tnode as u8,
+                        path_level: i as u8,
+                        target_op_prefix: op_pref,
+                        mlkem_ct: Vec::new(),
+                        masked_secret: masked,
+                    });
+                } else {
+                    let mut mlkem_m = [0u8; 32];
+                    OsRng.fill_bytes(&mut mlkem_m);
+                    let (_, mlkem_ct, masked) = seal_hybrid_secret_deterministic(
+                        self.group_id,
+                        tnode as u8,
+                        &op_pref,
+                        &tver.x25519_pk,
+                        &tver.mlkem_ek,
+                        &path_secrets[i],
+                        &op_eph_raw,
+                        &mlkem_m,
+                    )?;
+                    mlkem_m.zeroize();
+                    ciphertexts.push(BkPathCiphertext {
+                        target_node: tnode as u8,
+                        path_level: i as u8,
+                        target_op_prefix: op_pref,
+                        mlkem_ct: mlkem_ct.to_vec(),
+                        masked_secret: masked,
+                    });
                 }
             }
         }
@@ -1398,29 +1663,47 @@ impl BeeKemMember {
             Some(op_eph_pk)
         };
 
-        // 4. Serialize canonical BKO1 body + sign Ed25519
+        // 4. Serialize canonical BKO1 body + Dual-Tier Hybrid Auth trailer!
         let body = serialize_op_body(
             self.group_id,
             self.mode,
             op_flags,
             self.leaf_idx as u8,
             new_lamport,
-            effective_absent,
+            wire_absent_mask,
             new_revoked,
             &parents,
             &pubkeys,
             op_eph_opt.as_ref(),
             &ciphertexts,
+            join_payload.as_ref(),
         );
         let op_id = compute_op_id(&body);
         let mut sh = Sha256::new();
         sh.update(b"BEEKEM-SIGN-V1");
         sh.update(&body);
-        let sig = self.ed25519_sk.sign(&sh.finalize()).to_bytes();
+        let sig_digest = sh.finalize();
+        let sig = self.ed25519_sk.sign(&sig_digest).to_bytes();
 
-        let mut wire = Vec::with_capacity(body.len() + 64);
+        let extra_auth_len = if (op_flags & OP_FLAG_AUTH_PQ_HMAC) != 0 {
+            PQ_HMAC_LEN
+        } else if (op_flags & OP_FLAG_AUTH_MLDSA) != 0 {
+            ml_dsa::SIG_BYTES
+        } else {
+            0
+        };
+        let mut wire = Vec::with_capacity(body.len() + 64 + extra_auth_len);
         wire.extend_from_slice(&body);
         wire.extend_from_slice(&sig);
+        if (op_flags & OP_FLAG_AUTH_PQ_HMAC) != 0 {
+            let mac = compute_pq_hmac(&self.reunion_auth_key, &body);
+            wire.extend_from_slice(&mac);
+        } else if (op_flags & OP_FLAG_AUTH_MLDSA) != 0 {
+            let dsa_sk = MlDsaSigningKey::from_seed(&self.mldsa_seed);
+            let dsa_sig = dsa_sk.sign_deterministic(&sig_digest);
+            drop(dsa_sk);
+            wire.extend_from_slice(&dsa_sig);
+        }
 
         // 5. Commit locally to our own tree, DAG, vaulted direct path, and traffic key ring!
         let anc_mask = self.causal_ancestors_of_parents(&parents);
@@ -1428,10 +1711,11 @@ impl BeeKemMember {
             op_id,
             self.leaf_idx as u8,
             new_lamport,
-            effective_absent,
+            wire_absent_mask,
             new_revoked,
             &parents,
             &pubkeys,
+            join_payload.as_ref(),
             anc_mask,
             wire.clone(),
         );
@@ -1444,6 +1728,27 @@ impl BeeKemMember {
 
         let (data_key, salt) = derive_root_traffic_key(self.group_id, &op_id, &root_secret);
         self.install_traffic_key(op_id, new_lamport, data_key, salt, strict_prune);
+
+        // Update Dual-Tier reunion key state:
+        // - If a membership change happened while partitioned (`effective_absent != 0`), mark dirty
+        //   so the next converged merge escalates to Tier-2 ML-DSA-44.
+        // - If this converged Tier-2 ML-DSA-44 op reaches ALL active members (`effective_absent == 0`
+        //   and `!root_is_conflicted`), immediately synchronize a fresh `reunion_auth_key_PQ`!
+        if self.mode.is_dual_tier() {
+            if add_revoked_mask != 0 && effective_absent != 0 {
+                // Revoked insider knew prior reunion_auth_key -> wipe immediately until converged Tier-2 merge!
+                self.has_reunion_key = false;
+                self.reunion_auth_key.zeroize();
+                self.reunion_dirty = true;
+            } else if is_join && effective_absent != 0 {
+                self.reunion_dirty = true;
+            } else if use_tier2_mldsa && effective_absent == 0 && !self.root_is_conflicted() {
+                self.reunion_auth_key =
+                    derive_reunion_key_from_root(self.group_id, &op_id, &root_secret);
+                self.has_reunion_key = true;
+                self.reunion_dirty = false;
+            }
+        }
 
         new_leaf_seed.zeroize();
         for mut ps in path_secrets {
@@ -1466,23 +1771,45 @@ impl BeeKemMember {
         revoked_mask: u16,
         parents: &[OpId],
         pubkeys: &[BkPubKeyUpdate],
+        join_payload: Option<&BkJoinPayload>,
         anc_mask: u64,
         raw_op: Vec<u8>,
     ) {
-        // Monotonic CRDT OR-set for permanent revocations
-        self.revoked_mask |= revoked_mask & all_leaves_mask(self.num_leaves);
+        let all_mask = all_leaves_mask(self.num_leaves);
+        // Monotonic CRDT OR-set for dynamic joins & permanent revocations
+        if let Some(jp) = join_payload {
+            let jleaf = jp.join_leaf as usize;
+            if jleaf < self.num_leaves && !self.is_revoked(jleaf) {
+                self.joined_mask |= 1u16 << jleaf;
+                let jnode = leaf_to_node(jleaf);
+                self.nodes[jnode].ed25519_pk = jp.ed25519_pk;
+                self.nodes[jnode].mldsa_pk = jp.mldsa_pk.clone();
+                if self.nodes[jnode].versions.is_empty() {
+                    self.nodes[jnode].versions.push(NodeVersion {
+                        op_id: join_leaf_init_op_id(self.group_id, jp.join_leaf),
+                        x25519_pk: jp.x25519_pk,
+                        mlkem_ek: jp.mlkem_ek.clone(),
+                        author_leaf: jp.join_leaf,
+                        covered_mask: 1u16 << jleaf,
+                    });
+                }
+            }
+        }
+        self.revoked_mask |= revoked_mask & all_mask;
         if lamport > self.lamport {
             self.lamport = lamport;
         }
 
-        // Blank any permanently revoked leaves & their direct-path versions if owned by them
+        // Blank any permanently revoked leaves
         for r in 0..self.num_leaves {
             if self.is_revoked(r) {
                 self.nodes[leaf_to_node(r)].versions.clear();
             }
         }
 
-        let target_mask = all_leaves_mask(self.num_leaves) & !(self.revoked_mask | absent_mask);
+        // Order-independent op target mask: depends strictly on `op.revoked_mask` and `op.absent_mask`
+        // (which encodes both partitioned peers and unjoined slots at the op's causal time).
+        let target_mask = all_mask & !(revoked_mask | absent_mask);
 
         // Apply each direct-path public key with BeeKEM causal conflict pruning!
         for pk in pubkeys {
@@ -1541,19 +1868,14 @@ impl BeeKemMember {
         if self.has_op(&op.op_id) {
             return Ok(ApplyOpOutcome::Duplicate(op.op_id));
         }
+        // Strict Revoked-Author DAG Quarantine: permanently banned leaves can never inject forks!
+        if self.is_revoked(op.author_leaf as usize) {
+            return Err(CryptoError::HandshakeFailed(
+                "BKO1 rejected: author leaf is permanently revoked".into(),
+            ));
+        }
 
-        // Verify author's long-term Ed25519 signature over body
-        let author_node = leaf_to_node(op.author_leaf as usize);
-        let vk = VerifyingKey::from_bytes(&self.nodes[author_node].ed25519_pk)
-            .map_err(|_| CryptoError::HandshakeFailed("Invalid author Ed25519 key".into()))?;
-        let body = &wire[..wire.len() - 64];
-        let mut sh = Sha256::new();
-        sh.update(b"BEEKEM-SIGN-V1");
-        sh.update(body);
-        vk.verify(&sh.finalize(), &Signature::from_bytes(&op.signature))
-            .map_err(|_| CryptoError::HandshakeFailed("BKO1 Ed25519 signature invalid".into()))?;
-
-        // Check causal parent availability
+        // Check causal parent availability FIRST when author was dynamically joined in a missing ancestor
         let missing: Vec<OpId> = op
             .parents
             .iter()
@@ -1561,6 +1883,11 @@ impl BeeKemMember {
             .filter(|p| !self.has_op(p))
             .collect();
         if !missing.is_empty() {
+            // If author is already known in our tree, verify asymmetric sig(s) before buffering to stop DoS spam
+            // (defer Tier-1 PQ-HMAC verification until parents arrive in case a missing parent rotated reunion_auth_key!)
+            if (self.joined_mask & (1u16 << op.author_leaf)) != 0 {
+                self.verify_op_auth(&op, wire, false)?;
+            }
             if !self.pending.iter().any(|p| p == wire) {
                 if self.pending.len() >= MAX_PENDING_OPS {
                     self.pending.remove(0);
@@ -1573,9 +1900,96 @@ impl BeeKemMember {
             });
         }
 
+        if (self.joined_mask & (1u16 << op.author_leaf)) == 0 {
+            return Err(CryptoError::HandshakeFailed(
+                "BKO1 author leaf is not an admitted member".into(),
+            ));
+        }
+        self.verify_op_auth(&op, wire, true)?;
+
         let outcome = self.apply_verified_ready_op(&op, wire.to_vec())?;
         self.drain_pending_ops();
         Ok(outcome)
+    }
+
+    /// Verify Ed25519 + Risk-Adaptive Dual-Tier Post-Quantum Authentication (`PQ-HMAC` or `ML-DSA-44`)
+    /// with strict anti-downgrade enforcement!
+    fn verify_op_auth(
+        &self,
+        op: &BeeKemOp,
+        wire: &[u8],
+        check_pq_hmac: bool,
+    ) -> Result<(), CryptoError> {
+        let auth_trailer_len = 64
+            + if (op.op_flags & OP_FLAG_AUTH_PQ_HMAC) != 0 {
+                PQ_HMAC_LEN
+            } else if (op.op_flags & OP_FLAG_AUTH_MLDSA) != 0 {
+                ml_dsa::SIG_BYTES
+            } else {
+                0
+            };
+        let body = &wire[..wire.len() - auth_trailer_len];
+
+        // 1. Always verify author's long-term Ed25519 signature
+        let author_node = leaf_to_node(op.author_leaf as usize);
+        let vk = VerifyingKey::from_bytes(&self.nodes[author_node].ed25519_pk)
+            .map_err(|_| CryptoError::HandshakeFailed("Invalid author Ed25519 key".into()))?;
+        let mut sh = Sha256::new();
+        sh.update(b"BEEKEM-SIGN-V1");
+        sh.update(body);
+        let sig_digest = sh.finalize();
+        vk.verify(&sig_digest, &Signature::from_bytes(&op.signature))
+            .map_err(|_| CryptoError::HandshakeFailed("BKO1 Ed25519 signature invalid".into()))?;
+
+        // 2. Enforce Dual-Tier Post-Quantum Authentication Policy in `BeeKemMode::PqDualTier`
+        if self.mode.is_dual_tier() {
+            let has_hmac = (op.op_flags & OP_FLAG_AUTH_PQ_HMAC) != 0;
+            let has_mldsa = (op.op_flags & OP_FLAG_AUTH_MLDSA) != 0;
+            let adds_new_revoke = (op.revoked_mask & !self.revoked_mask) != 0;
+            // Structural merge check: never trust the author-supplied OP_FLAG_MERGE bit alone!
+            let is_structural_merge = (op.op_flags & OP_FLAG_MERGE) != 0
+                || op.parents.len() > 1
+                || self.root_is_conflicted();
+            let is_high_stakes = (op.op_flags & (OP_FLAG_REVOKE | OP_FLAG_JOIN)) != 0
+                || adds_new_revoke
+                || (is_structural_merge && self.reunion_dirty);
+
+            if is_high_stakes && !has_mldsa {
+                return Err(CryptoError::HandshakeFailed(
+                    "PQ-DualTier downgrade rejected: Leave/Join/Post-Change Merge requires ML-DSA-44".into(),
+                ));
+            }
+            if !has_hmac && !has_mldsa {
+                return Err(CryptoError::HandshakeFailed(
+                    "PQ-DualTier downgrade rejected: missing Tier-1 PQ-HMAC or Tier-2 ML-DSA-44".into(),
+                ));
+            }
+            if has_mldsa {
+                let dsa_sig = op.mldsa_sig.as_deref().ok_or_else(|| {
+                    CryptoError::HandshakeFailed("Missing ML-DSA-44 signature bytes".into())
+                })?;
+                let dsa_vk = MlDsaVerifyingKey::from_bytes(&self.nodes[author_node].mldsa_pk)
+                    .ok_or_else(|| {
+                        CryptoError::HandshakeFailed("Missing author ML-DSA-44 public key".into())
+                    })?;
+                if !dsa_vk.verify(&sig_digest, dsa_sig) {
+                    return Err(CryptoError::HandshakeFailed(
+                        "BKO1 FIPS 204 ML-DSA-44 signature invalid".into(),
+                    ));
+                }
+            } else if has_hmac && check_pq_hmac && self.has_reunion_key {
+                let got = op.pq_hmac.ok_or_else(|| {
+                    CryptoError::HandshakeFailed("Missing Tier-1 PQ-HMAC bytes".into())
+                })?;
+                let expected = compute_pq_hmac(&self.reunion_auth_key, body);
+                if !bool::from(got.ct_eq(&expected)) {
+                    return Err(CryptoError::HandshakeFailed(
+                        "BKO1 Tier-1 PQ-HMAC verification failed".into(),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn apply_verified_ready_op(
@@ -1602,7 +2016,7 @@ impl BeeKemMember {
                 ));
             }
         }
-        if self.mode == BeeKemMode::PqHybrid {
+        if self.mode.is_pq() {
             for pk in &op.pubkeys[..d] {
                 if MlKemEncapsulationKey::from_bytes(&pk.mlkem_ek).is_none() {
                     return Err(CryptoError::HandshakeFailed(
@@ -1616,10 +2030,35 @@ impl BeeKemMember {
                 ));
             }
         }
+        if let Some(ref jp) = op.join_payload {
+            let jleaf = jp.join_leaf as usize;
+            if jleaf >= self.num_leaves
+                || self.is_revoked(jleaf)
+                || (self.joined_mask & (1u16 << jleaf)) != 0
+            {
+                return Err(CryptoError::HandshakeFailed(
+                    "Invalid, revoked, or already-joined join_leaf in BKO1".into(),
+                ));
+            }
+            if self.mode.is_pq() && MlKemEncapsulationKey::from_bytes(&jp.mlkem_ek).is_none() {
+                return Err(CryptoError::HandshakeFailed("Invalid join ML-KEM-512 ek".into()));
+            }
+            if self.mode.is_dual_tier() && MlDsaVerifyingKey::from_bytes(&jp.mldsa_pk).is_none() {
+                return Err(CryptoError::HandshakeFailed("Invalid join ML-DSA-44 pk".into()));
+            }
+        }
 
         let anc_mask = self.causal_ancestors_of_parents(&op.parents);
+        let prev_revoked = self.revoked_mask;
         let effective_revoked = self.revoked_mask | (op.revoked_mask & all_leaves_mask(self.num_leaves));
         let revoked_self = (effective_revoked & (1u16 << self.leaf_idx)) != 0;
+        let joined_self = op
+            .join_payload
+            .as_ref()
+            .map(|jp| jp.join_leaf as usize == self.leaf_idx)
+            .unwrap_or(false);
+        let membership_changed =
+            effective_revoked != prev_revoked || op.join_payload.is_some();
 
         // First, attempt to unseal any ciphertext targeting our vaulted direct path
         // BEFORE mutating/pruning our own level secrets!
@@ -1635,16 +2074,17 @@ impl BeeKemMember {
                     if let Some(my_seed) =
                         self.find_level_secret(ct.target_node as usize, &ct.target_op_prefix)
                     {
-                        let mut psec = match self.mode {
-                            BeeKemMode::Classical => unseal_x25519_secret(
+                        let mut psec = if !self.mode.is_pq() {
+                            unseal_x25519_secret(
                                 self.group_id,
                                 ct.target_node,
                                 &ct.target_op_prefix,
                                 &my_seed,
                                 eph_x25519_pk,
                                 &ct.masked_secret,
-                            )?,
-                            BeeKemMode::PqHybrid => unseal_hybrid_secret(
+                            )?
+                        } else {
+                            unseal_hybrid_secret(
                                 self.group_id,
                                 ct.target_node,
                                 &ct.target_op_prefix,
@@ -1652,7 +2092,7 @@ impl BeeKemMember {
                                 eph_x25519_pk,
                                 &ct.mlkem_ct,
                                 &ct.masked_secret,
-                            )?,
+                            )?
                         };
                         let start_lvl = ct.path_level as usize;
                         if start_lvl >= d {
@@ -1691,7 +2131,20 @@ impl BeeKemMember {
             }
         }
 
-        // Apply public tree update + CRDT revocation + DAG entry
+        // Anti-ghosting check: reject ops claiming we are active yet omitting a decodable ciphertext!
+        if !revoked_self
+            && (self.in_group || joined_self)
+            && (op.absent_mask & (1u16 << self.leaf_idx)) == 0
+            && (op.author_leaf as usize) != self.leaf_idx
+            && !decrypted_root
+        {
+            derived_root_secret.zeroize();
+            return Err(CryptoError::HandshakeFailed(
+                "BKO1 rejected: active receiver omitted from ciphertexts (ghosting)".into(),
+            ));
+        }
+
+        // Apply public tree update + CRDT join/revocation + DAG entry
         self.apply_public_state_update(
             op.op_id,
             op.author_leaf,
@@ -1700,6 +2153,7 @@ impl BeeKemMember {
             op.revoked_mask,
             &op.parents,
             &op.pubkeys,
+            op.join_payload.as_ref(),
             anc_mask,
             raw_op,
         );
@@ -1715,15 +2169,50 @@ impl BeeKemMember {
         }
 
         if decrypted_root {
-            let strict_prune = (op.op_flags & (OP_FLAG_REVOKE | OP_FLAG_PARTITION_SPLIT)) != 0;
+            if joined_self {
+                self.in_group = true;
+            }
+            let newly_revoked = effective_revoked != prev_revoked;
+            let active_absent = op.absent_mask & self.joined_mask & !self.revoked_mask;
+            // Structural strict_prune: never rely solely on author-supplied header flags!
+            let strict_prune = newly_revoked || active_absent != 0;
             for (my_lvl, nidx, seed) in new_ancestor_secrets {
                 self.store_level_secret(my_lvl, nidx, op.op_id, seed, anc_mask, strict_prune);
             }
             let (data_key, salt) =
                 derive_root_traffic_key(self.group_id, &op.op_id, &derived_root_secret);
+            // Synchronize Dual-Tier `reunion_auth_key` on converged Tier-2 ML-DSA-44 ops!
+            if self.mode.is_dual_tier() {
+                if newly_revoked && (active_absent != 0 || self.root_is_conflicted()) {
+                    // Revoked insider knew old reunion key -> wipe immediately until converged Tier-2 merge!
+                    self.has_reunion_key = false;
+                    self.reunion_auth_key.zeroize();
+                    self.reunion_dirty = true;
+                } else if membership_changed && active_absent != 0 {
+                    self.reunion_dirty = true;
+                } else if (op.op_flags & OP_FLAG_AUTH_MLDSA) != 0
+                    && active_absent == 0
+                    && !self.root_is_conflicted()
+                {
+                    self.reunion_auth_key = derive_reunion_key_from_root(
+                        self.group_id,
+                        &op.op_id,
+                        &derived_root_secret,
+                    );
+                    self.has_reunion_key = true;
+                    self.reunion_dirty = false;
+                }
+            }
             derived_root_secret.zeroize();
             // Wipe prior traffic keys immediately on permanent revocation or partition isolation!
             self.install_traffic_key(op.op_id, op.lamport, data_key, salt, strict_prune);
+        } else if self.mode.is_dual_tier() && membership_changed {
+            // Foreign partition performed a Join or Revoke while split -> next merge MUST use Tier-2 ML-DSA-44!
+            if effective_revoked != prev_revoked {
+                self.has_reunion_key = false;
+                self.reunion_auth_key.zeroize();
+            }
+            self.reunion_dirty = true;
         }
 
         Ok(ApplyOpOutcome::Applied {
@@ -1747,8 +2236,13 @@ impl BeeKemMember {
                     let ready = op.parents.iter().all(|p| self.has_op(p));
                     if ready {
                         let raw = self.pending.remove(i);
-                        let _ = self.apply_verified_ready_op(&op, raw);
-                        progressed = true;
+                        if !self.is_revoked(op.author_leaf as usize)
+                            && (self.joined_mask & (1u16 << op.author_leaf)) != 0
+                            && self.verify_op_auth(&op, &raw, true).is_ok()
+                        {
+                            let _ = self.apply_verified_ready_op(&op, raw);
+                            progressed = true;
+                        }
                         continue;
                     }
                 }
@@ -1802,11 +2296,12 @@ impl BeeKemMember {
         let n_heads = wire[7] as usize;
         if gid != self.group_id
             || (sender as usize) >= self.num_leaves
+            || self.is_revoked(sender as usize)
             || n_heads == 0
             || n_heads > MAX_PARENTS
             || wire.len() != 16 + n_heads * OP_ID_LEN + 64
         {
-            return Err(CryptoError::HandshakeFailed("Invalid BKB1 header/len".into()));
+            return Err(CryptoError::HandshakeFailed("Invalid/revoked BKB1 beacon".into()));
         }
         let body = &wire[..wire.len() - 64];
         let mut sig_b = [0u8; 64];
@@ -1868,6 +2363,8 @@ impl BeeKemMember {
 
     pub fn wipe_group_state(&mut self) {
         self.in_group = false;
+        self.has_reunion_key = false;
+        self.reunion_auth_key.zeroize();
         for s in &mut self.key_ring {
             s.wipe();
         }
@@ -2083,6 +2580,7 @@ fn serialize_op_body(
     pubkeys: &[BkPubKeyUpdate],
     op_eph_x25519_pk: Option<&[u8; 32]>,
     ciphertexts: &[BkPathCiphertext],
+    join_payload: Option<&BkJoinPayload>,
 ) -> Vec<u8> {
     let pks_bytes: usize = pubkeys.iter().map(|pk| 1 + 32 + pk.mlkem_ek.len()).sum();
     let eph_bytes: usize = if op_eph_x25519_pk.is_some() { 32 } else { 0 };
@@ -2090,8 +2588,12 @@ fn serialize_op_body(
         .iter()
         .map(|ct| 1 + 1 + 4 + ct.mlkem_ct.len() + 32)
         .sum();
-    let mut buf =
-        Vec::with_capacity(20 + parents.len() * OP_ID_LEN + pks_bytes + eph_bytes + cts_bytes);
+    let join_bytes: usize = join_payload
+        .map(|jp| 1 + 32 + 32 + jp.mlkem_ek.len() + jp.mldsa_pk.len())
+        .unwrap_or(0);
+    let mut buf = Vec::with_capacity(
+        20 + parents.len() * OP_ID_LEN + pks_bytes + eph_bytes + cts_bytes + join_bytes,
+    );
     buf.extend_from_slice(MAGIC_BK_OP);
     buf.extend_from_slice(&group_id.to_be_bytes());
     buf.push(mode as u8);
@@ -2125,6 +2627,17 @@ fn serialize_op_body(
         }
         buf.extend_from_slice(&ct.masked_secret);
     }
+    if let Some(jp) = join_payload {
+        buf.push(jp.join_leaf);
+        buf.extend_from_slice(&jp.ed25519_pk);
+        buf.extend_from_slice(&jp.x25519_pk);
+        if !jp.mlkem_ek.is_empty() {
+            buf.extend_from_slice(&jp.mlkem_ek);
+        }
+        if !jp.mldsa_pk.is_empty() {
+            buf.extend_from_slice(&jp.mldsa_pk);
+        }
+    }
     buf
 }
 
@@ -2152,19 +2665,51 @@ pub fn parse_op(wire: &[u8]) -> Result<BeeKemOp, CryptoError> {
     {
         return Err(CryptoError::HandshakeFailed("BKO1 counts out of bounds".into()));
     }
+    let has_join = (op_flags & OP_FLAG_JOIN) != 0;
+    let has_hmac = (op_flags & OP_FLAG_AUTH_PQ_HMAC) != 0;
+    let has_mldsa = (op_flags & OP_FLAG_AUTH_MLDSA) != 0;
+    if has_hmac && has_mldsa {
+        return Err(CryptoError::HandshakeFailed(
+            "BKO1 cannot set both PQ-HMAC and ML-DSA flags".into(),
+        ));
+    }
+    if !mode.is_dual_tier() && (has_hmac || has_mldsa) {
+        return Err(CryptoError::HandshakeFailed(
+            "Dual-Tier auth flags invalid outside PqDualTier mode".into(),
+        ));
+    }
+
     let eph_bytes = if n_cts > 0 { 32usize } else { 0usize };
-    let (pks_bytes, cts_bytes) = match mode {
-        BeeKemMode::Classical => (
+    let (pks_bytes, cts_bytes) = if !mode.is_pq() {
+        (
             n_pks * CLASSICAL_PK_ENTRY_LEN,
             n_cts * CLASSICAL_CT_ENTRY_LEN,
-        ),
-        BeeKemMode::PqHybrid => (
+        )
+    } else {
+        (
             (n_pks - 1) * PQ_HYBRID_PK_NONROOT_LEN + PQ_HYBRID_PK_ROOT_LEN,
             n_cts * PQ_HYBRID_CT_ENTRY_LEN,
-        ),
+        )
     };
-    let expected_body = 20 + n_parents * OP_ID_LEN + pks_bytes + eph_bytes + cts_bytes;
-    if wire.len() != expected_body + 64 {
+    let join_bytes = if has_join {
+        match mode {
+            BeeKemMode::Classical => JOIN_PAYLOAD_CLASSICAL_LEN,
+            BeeKemMode::PqHybrid => JOIN_PAYLOAD_PQ_HYBRID_LEN,
+            BeeKemMode::PqDualTier => JOIN_PAYLOAD_PQ_DUAL_TIER_LEN,
+        }
+    } else {
+        0
+    };
+    let extra_auth_bytes = if has_hmac {
+        PQ_HMAC_LEN
+    } else if has_mldsa {
+        ml_dsa::SIG_BYTES
+    } else {
+        0
+    };
+    let expected_body =
+        20 + n_parents * OP_ID_LEN + pks_bytes + eph_bytes + cts_bytes + join_bytes;
+    if wire.len() != expected_body + 64 + extra_auth_bytes {
         return Err(CryptoError::HandshakeFailed("BKO1 exact length mismatch".into()));
     }
 
@@ -2182,7 +2727,7 @@ pub fn parse_op(wire: &[u8]) -> Result<BeeKemOp, CryptoError> {
         let mut xpk = [0u8; 32];
         xpk.copy_from_slice(&wire[pos + 1..pos + 33]);
         pos += 33;
-        let mlkem_ek = if mode == BeeKemMode::PqHybrid && idx + 1 < n_pks {
+        let mlkem_ek = if mode.is_pq() && idx + 1 < n_pks {
             let ek = wire[pos..pos + ml_kem::EK_BYTES].to_vec();
             pos += ml_kem::EK_BYTES;
             ek
@@ -2210,7 +2755,7 @@ pub fn parse_op(wire: &[u8]) -> Result<BeeKemOp, CryptoError> {
         let mut pref = [0u8; KEY_ID_LEN];
         pref.copy_from_slice(&wire[pos + 2..pos + 6]);
         pos += 6;
-        let mlkem_ct = if mode == BeeKemMode::PqHybrid {
+        let mlkem_ct = if mode.is_pq() {
             let ct = wire[pos..pos + ml_kem::CT_BYTES].to_vec();
             pos += ml_kem::CT_BYTES;
             ct
@@ -2228,8 +2773,57 @@ pub fn parse_op(wire: &[u8]) -> Result<BeeKemOp, CryptoError> {
             masked_secret: masked,
         });
     }
+    let join_payload = if has_join {
+        let join_leaf = wire[pos];
+        pos += 1;
+        let mut ed25519_pk = [0u8; 32];
+        ed25519_pk.copy_from_slice(&wire[pos..pos + 32]);
+        pos += 32;
+        let mut x25519_pk = [0u8; 32];
+        x25519_pk.copy_from_slice(&wire[pos..pos + 32]);
+        pos += 32;
+        let mlkem_ek = if mode.is_pq() {
+            let ek = wire[pos..pos + ml_kem::EK_BYTES].to_vec();
+            pos += ml_kem::EK_BYTES;
+            ek
+        } else {
+            Vec::new()
+        };
+        let mldsa_pk = if mode.is_dual_tier() {
+            let pk = wire[pos..pos + ml_dsa::PK_BYTES].to_vec();
+            pos += ml_dsa::PK_BYTES;
+            pk
+        } else {
+            Vec::new()
+        };
+        Some(BkJoinPayload {
+            join_leaf,
+            ed25519_pk,
+            x25519_pk,
+            mlkem_ek,
+            mldsa_pk,
+        })
+    } else {
+        None
+    };
+
     let mut signature = [0u8; 64];
     signature.copy_from_slice(&wire[pos..pos + 64]);
+    pos += 64;
+
+    let pq_hmac = if has_hmac {
+        let mut mac = [0u8; PQ_HMAC_LEN];
+        mac.copy_from_slice(&wire[pos..pos + PQ_HMAC_LEN]);
+        Some(mac)
+    } else {
+        None
+    };
+    let mldsa_sig = if has_mldsa {
+        Some(wire[pos..pos + ml_dsa::SIG_BYTES].to_vec())
+    } else {
+        None
+    };
+
     let op_id = compute_op_id(&wire[..expected_body]);
 
     Ok(BeeKemOp {
@@ -2245,7 +2839,10 @@ pub fn parse_op(wire: &[u8]) -> Result<BeeKemOp, CryptoError> {
         pubkeys,
         op_eph_x25519_pk,
         ciphertexts,
+        join_payload,
         signature,
+        pq_hmac,
+        mldsa_sig,
     })
 }
 
@@ -2324,7 +2921,8 @@ impl BeeKemReassembler {
         if pkt.len() >= 4
             && (&pkt[..4] == MAGIC_BK_OP
                 || &pkt[..4] == MAGIC_BK_BEACON
-                || &pkt[..4] == MAGIC_BK_SYNC_REQ)
+                || &pkt[..4] == MAGIC_BK_SYNC_REQ
+                || &pkt[..4] == MAGIC_BK_NACK)
         {
             return Some(pkt.to_vec());
         }
@@ -2373,6 +2971,81 @@ impl BeeKemReassembler {
         }
         None
     }
+
+    pub fn is_incomplete(&self) -> bool {
+        self.active && self.missing_mask() != 0
+    }
+
+    pub fn missing_mask(&self) -> u64 {
+        if !self.active || self.total_chunks == 0 {
+            return 0;
+        }
+        let full_mask = if self.total_chunks == 64 {
+            u64::MAX
+        } else {
+            (1u64 << self.total_chunks) - 1
+        };
+        full_mask & !self.received_mask
+    }
+
+    /// Build a 16-byte `BKN1` Selective Chunk-Bitmap NACK requesting ONLY the missing chunks
+    /// of the currently buffered multi-chunk `BKO1` frame (fits in 1 tiny ESP-NOW packet!).
+    pub fn build_chunk_nack(&self) -> Option<[u8; NACK_LEN]> {
+        let missing = self.missing_mask();
+        if !self.active || missing == 0 {
+            return None;
+        }
+        let mut out = [0u8; NACK_LEN];
+        out[0..4].copy_from_slice(MAGIC_BK_NACK);
+        out[4..6].copy_from_slice(&self.group_id.to_be_bytes());
+        out[6] = self.frame_tag;
+        out[7] = self.total_chunks as u8;
+        out[8..16].copy_from_slice(&missing.to_be_bytes());
+        Some(out)
+    }
+
+    /// Parse a 16-byte `BKN1` Selective Chunk-Bitmap NACK: `(group_id, frame_tag, total_chunks, missing_mask)`.
+    pub fn parse_chunk_nack(wire: &[u8]) -> Option<(u16, u8, u8, u64)> {
+        if wire.len() != NACK_LEN || &wire[0..4] != MAGIC_BK_NACK {
+            return None;
+        }
+        let gid = u16::from_be_bytes([wire[4], wire[5]]);
+        let ftag = wire[6];
+        let total = wire[7];
+        if total < 2 || (total as usize) > MAX_CHUNKS {
+            return None;
+        }
+        let missing = u64::from_be_bytes([
+            wire[8], wire[9], wire[10], wire[11], wire[12], wire[13], wire[14], wire[15],
+        ]);
+        if missing == 0 {
+            return None;
+        }
+        Some((gid, ftag, total, missing))
+    }
+
+    /// Return ONLY the missing `"SC"` chunks from `frame` matching `(frame_tag, total_chunks, missing_mask)`.
+    pub fn select_missing_chunks(
+        frame: &[u8],
+        frame_tag: u8,
+        total_chunks: u8,
+        missing_mask: u64,
+    ) -> Vec<Vec<u8>> {
+        if compute_frame_tag(frame) != frame_tag {
+            return Vec::new();
+        }
+        let all = packetize_beekem(frame);
+        if all.len() != total_chunks as usize {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (idx, chunk) in all.into_iter().enumerate() {
+            if idx < 64 && (missing_mask & (1u64 << idx)) != 0 {
+                out.push(chunk);
+            }
+        }
+        out
+    }
 }
 
 // ============================================================================
@@ -2385,11 +3058,28 @@ pub fn create_test_beekem_swarm(
     mode: BeeKemMode,
     cipher: CipherSuite,
 ) -> (Vec<BeeKemMember>, Vec<[u8; 32]>, Vec<[u8; 32]>, [u8; 32]) {
+    let all_mask = all_leaves_mask(num_leaves);
+    let (members, ed_seeds, leaf_seeds, init_secret) =
+        create_test_beekem_swarm_partial(group_id, num_leaves, all_mask, mode, cipher);
+    (members, ed_seeds, leaf_seeds, init_secret)
+}
+
+/// Create a test swarm of capacity `num_leaves` where only leaves in `initial_active_mask`
+/// start in the Genesis group; outside leaves (`!(initial_active_mask)`) start outside with
+/// blank tree slots and can join dynamically mid-flight via `create_join_op`!
+pub fn create_test_beekem_swarm_partial(
+    group_id: u16,
+    num_leaves: usize,
+    initial_active_mask: u16,
+    mode: BeeKemMode,
+    cipher: CipherSuite,
+) -> (Vec<BeeKemMember>, Vec<[u8; 32]>, Vec<[u8; 32]>, [u8; 32]) {
     let mut ed_seeds = Vec::with_capacity(num_leaves);
     let mut leaf_seeds = Vec::with_capacity(num_leaves);
     let mut ed_pks = Vec::with_capacity(num_leaves);
     let mut x_pks = Vec::with_capacity(num_leaves);
     let mut mlkem_eks = Vec::with_capacity(num_leaves);
+    let mut mldsa_pks = Vec::with_capacity(num_leaves);
 
     for i in 0..num_leaves {
         let mut es = [0u8; 32];
@@ -2402,24 +3092,33 @@ pub fn create_test_beekem_swarm(
         ed_pks.push(sk.verifying_key().to_bytes());
         let (_, xpk) = derive_x25519_from_seed(&ls);
         x_pks.push(xpk);
-        if mode == BeeKemMode::PqHybrid {
+        if mode.is_pq() {
             mlkem_eks.push(*derive_mlkem_from_seed(&ls).encapsulation_key().as_bytes());
+        }
+        if mode.is_dual_tier() {
+            mldsa_pks.push(*derive_mldsa_from_seed(&es).verifying_key().as_bytes());
         }
         ed_seeds.push(es);
         leaf_seeds.push(ls);
     }
 
     let init_secret = [0x77u8; 32];
-    let pq_slice = if mode == BeeKemMode::PqHybrid {
+    let pq_slice = if mode.is_pq() {
         Some(mlkem_eks.as_slice())
+    } else {
+        None
+    };
+    let mldsa_slice = if mode.is_dual_tier() {
+        Some(mldsa_pks.as_slice())
     } else {
         None
     };
     let mut members = Vec::with_capacity(num_leaves);
     for i in 0..num_leaves {
-        let m = BeeKemMember::new_from_mission_roster_with_pq(
+        let m = BeeKemMember::new_from_mission_roster_full(
             group_id,
             num_leaves,
+            initial_active_mask,
             i,
             mode,
             cipher,
@@ -2428,6 +3127,7 @@ pub fn create_test_beekem_swarm(
             &ed_pks,
             &x_pks,
             pq_slice,
+            mldsa_slice,
             &init_secret,
         )
         .expect("init BeeKEM member");

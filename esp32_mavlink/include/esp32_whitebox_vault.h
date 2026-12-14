@@ -19,10 +19,9 @@
 // Only 1 active slot per bank (continuously hopping via hardware TRNG after each operation)
 // holds the real Boolean share; the remaining 15 slots are Honeypot Chaff Keys (~7.99 b/B).
 // 10 Arenas (5,120 B / 8,192 B RTC_SLOW_MEM = 62.5%):
-//   Arenas 0..2 : Sliding-Window Group Epoch Traffic Keys (W = 3: K_e, K_{e-1}, K_{e-2})
-//   Arena  3    : Long-Term Leaf Ed25519 Identity Seed (32 B)
-//   Arenas 4..7 : Seed-Vaulted TreeKEM Direct-Path Private Seeds (node_seed[0..3], N <= 16)
-//   Arena  8    : MLS Epoch init_secret Chain Seed (32 B)
+//   Arenas 0..3 : 4-Slot Causal Group Traffic Key Ring (key_id = OpId[0..4])
+//   Arena  4    : Long-Term Leaf Ed25519 Identity Signing Seed (32 B)
+//   Arenas 5..8 : Seed-Vaulted BeeKEM Direct-Path Private Seeds (node_seed[0..3], N <= 16)
 //   Arena  9    : Long-Term Leaf NIST FIPS 204 ML-DSA-44 Signing Seed xi (32 B)
 static const size_t WB_NUM_ARENAS  = 10;
 static const size_t WB_ARENA_SLOTS = 16;
@@ -41,7 +40,7 @@ IRAM_ATTR static volatile uint32_t g_wb_bank1_iram[WB_NUM_ARENAS][WB_ARENA_SLOTS
 static volatile uint32_t* g_wb_bank2_sram1_heap = nullptr;
 static volatile uint32_t  g_wb_bank2_fallback[WB_NUM_ARENAS * WB_ARENA_SLOTS * WB_KEY_WORDS];
 
-// 4. Bank 3: RTC_SLOW_MEM (ULP Coprocessor Domain — 0x5000_xxxx, 4,608 B of 8 KB RTC_SLOW)
+// 4. Bank 3: RTC_SLOW_MEM (ULP Coprocessor Domain — 0x5000_xxxx, 5,120 B of 8 KiB RTC_SLOW)
 RTC_DATA_ATTR static volatile uint32_t g_wb_bank3_rtc_slow[WB_NUM_ARENAS][WB_ARENA_SLOTS][WB_KEY_WORDS];
 
 // ============================================================================
@@ -523,72 +522,5 @@ public:
             }
         }
         sealed = false;
-    }
-};
-
-// ============================================================================
-// SEED-VAULTED TREEKEM & IDENTITY MANAGER (ARENAS 3..9)
-// Protects:
-//   - Arena 3    : Long-Term Leaf Ed25519 Signing Seed (32 B)
-//   - Arenas 4..7: TreeKEM Direct-Path Private Seeds node_seed[0..3] (N <= 16)
-//   - Arena 8    : MLS Epoch init_secret Chain Seed (32 B)
-//   - Arena 9    : Long-Term Leaf NIST FIPS 204 ML-DSA-44 Signing Seed xi (32 B)
-// ZERO idle plaintext ML-KEM-512 dk (6,528 B) or ML-DSA-44 sk (2,560 B) = 9,088 B eliminated!
-// ============================================================================
-class Esp32TreeKemVault {
-public:
-    static constexpr size_t MAX_PATH_LEVELS = 4; // Leaf (0) + up to 3 internal ancestors (N <= 16)
-
-    Esp32SeedVault ed25519_vault;         // Arena 3
-    Esp32SeedVault path_seed_vault[4];    // Arenas 4, 5, 6, 7
-    Esp32SeedVault init_secret_vault;     // Arena 8
-    Esp32SeedVault mldsa_vault;           // Arena 9
-
-    Esp32TreeKemVault()
-        : ed25519_vault(3),
-          path_seed_vault{Esp32SeedVault(4), Esp32SeedVault(5), Esp32SeedVault(6), Esp32SeedVault(7)},
-          init_secret_vault(8),
-          mldsa_vault(9) {}
-
-    void seal_ed25519(const uint8_t seed[32]) { ed25519_vault.seal(seed); }
-    bool extract_ed25519(uint8_t out[32]) { return ed25519_vault.extract_and_remask(out); }
-
-    void seal_mldsa(const uint8_t seed[32]) { mldsa_vault.seal(seed); }
-    bool extract_mldsa(uint8_t out[32]) { return mldsa_vault.extract_and_remask(out); }
-
-    void seal_path_seed(size_t level, const uint8_t seed[32]) {
-        if (level < MAX_PATH_LEVELS) path_seed_vault[level].seal(seed);
-    }
-    void clear_path_seed(size_t level) {
-        if (level < MAX_PATH_LEVELS) path_seed_vault[level].clear();
-    }
-    bool has_path_seed(size_t level) const {
-        return level < MAX_PATH_LEVELS && path_seed_vault[level].sealed;
-    }
-    bool extract_path_seed(size_t level, uint8_t out[32]) {
-        if (level >= MAX_PATH_LEVELS) return false;
-        return path_seed_vault[level].extract_and_remask(out);
-    }
-
-    void seal_init_secret(const uint8_t secret[32]) { init_secret_vault.seal(secret); }
-    bool extract_init_secret(uint8_t out[32]) { return init_secret_vault.extract_and_remask(out); }
-
-    uint32_t total_generations() const {
-        uint32_t sum = ed25519_vault.remask_generation
-                     + init_secret_vault.remask_generation
-                     + mldsa_vault.remask_generation;
-        for (size_t i = 0; i < MAX_PATH_LEVELS; ++i) sum += path_seed_vault[i].remask_generation;
-        return sum;
-    }
-
-    void clear_group_state() {
-        for (size_t i = 0; i < MAX_PATH_LEVELS; ++i) path_seed_vault[i].clear();
-        init_secret_vault.clear();
-    }
-
-    void clear_all() {
-        ed25519_vault.clear();
-        mldsa_vault.clear();
-        clear_group_state();
     }
 };

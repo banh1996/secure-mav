@@ -15,9 +15,6 @@ static const size_t   SMEP_AAD_LEN              = 16;
 static const size_t   SMEP_TAG_LEN              = SEC_CORE_TAG_LEN;
 static const size_t   SMEP_SEC_HEADER_LEN       = SEC_CORE_HEADER_LEN; // session_id (2B BE) + counter (8B BE)
 
-// Custom MAVLink command sent from GCS to switch Software / White-Box / Hardware mode on ESP32
-static const uint16_t MAV_CMD_SMEP_CONFIG = 31010;
-
 // ============================================================================
 // LAYER-7 MAVLINK V2 ADAPTER INHERITING FROM PROTOCOL-AGNOSTIC SecProtocolCore
 // ============================================================================

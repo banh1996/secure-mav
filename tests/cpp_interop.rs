@@ -508,3 +508,264 @@ fn cpp_pq_beekem_interleaved_conflict_heap_reclaim_and_scaling_4_8_16() {
         );
     }
 }
+
+/// 6. Risk-Adaptive Dual-Tier (`MODE_PQ_DUAL_TIER = 3`) C++17 <-> Rust Bit-Exact Interop:
+///    - Tier-1 `+32 B PQ-HMAC` (0 extra chunks!) Split & Normal Merge authored by BOTH Rust & C++
+///    - Tier-2 `ML-DSA-44` (`+2,420 B`, Arena 9 `xi`) Permanent Ban signed by C++ -> verified by 7 Rust peers
+///    - Revoked-Author DAG Quarantine & 16-Byte `BKN1` Selective Chunk NACK recovery on C++ Reassembler!
+#[test]
+#[ignore = "Requires native C++ peer; run scripts/test_cpp_interop.sh"]
+fn cpp_pq_dual_tier_hmac_split_merge_mldsa_leave_and_bkn1_nack() {
+    use sec_mavlink::crypto::beekem::{
+        parse_op, BeeKemReassembler, OP_FLAG_AUTH_MLDSA, OP_FLAG_AUTH_PQ_HMAC, OP_FLAG_REVOKE,
+    };
+
+    let gid = 0xB401u16;
+    let n = 8usize;
+    let cpp_leaf = 3usize;
+    let (mut swarm, _, _, _) =
+        create_test_beekem_swarm(gid, n, BeeKemMode::PqDualTier, CipherSuite::ChaCha20Poly1305);
+    let mut peer = Peer::new();
+
+    let init = [
+        (gid >> 8) as u8,
+        gid as u8,
+        n as u8,
+        cpp_leaf as u8,
+        BeeKemMode::PqDualTier as u8,
+        cipher_to_u8(CipherSuite::ChaCha20Poly1305),
+    ];
+    assert_eq!(peer.ask("BK_INIT", &init), hex(&swarm[cpp_leaf].tree_hash()));
+
+    // DROM ML-DSA-44 PKs add ZERO DRAM heap!
+    let mem0: Vec<usize> = peer
+        .ask("BK_MEM", &[0])
+        .split_whitespace()
+        .map(|x| x.parse().unwrap())
+        .collect();
+    assert_eq!(mem0[1], 4 * 800 + 3 * 32, "Dual-Tier ML-DSA-44 PKs stay in Flash DROM (0 B DRAM!)");
+
+    // 1. Tier-1 Split & Normal Merge (+32 B PQ-HMAC, 0 extra chunks)
+    let (_, op_a) = swarm[0].create_update(mask_of(&[4, 5, 6, 7]), 0).unwrap();
+    let (_, op_b) = swarm[4].create_update(mask_of(&[0, 1, 2, 3]), 0).unwrap();
+    assert_ne!(parse_op(&op_a).unwrap().op_flags & OP_FLAG_AUTH_PQ_HMAC, 0);
+    for i in [1, 2, 3] {
+        swarm[i].process_op(&op_a).unwrap();
+    }
+    for i in [5, 6, 7] {
+        swarm[i].process_op(&op_b).unwrap();
+    }
+    assert_eq!(
+        peer.send_op_chunked(&op_a),
+        format!("DECRYPTED {}", hex(&swarm[cpp_leaf].tree_hash()))
+    );
+    for i in [0, 1, 2, 3] {
+        swarm[i].process_op(&op_b).unwrap();
+    }
+    for i in [4, 5, 6, 7] {
+        swarm[i].process_op(&op_a).unwrap();
+    }
+    assert_eq!(
+        peer.send_op_chunked(&op_b),
+        format!("NO_KEY {}", hex(&swarm[cpp_leaf].tree_hash()))
+    );
+
+    // C++ authors Tier-1 Normal Merge (+32 B PQ-HMAC, 22 chunks!)
+    let mut mreq = vec![0u8, 0, 0, 0];
+    mreq.extend_from_slice(&[0xC3u8; 32]);
+    let cpp_t1_merge = unhex(&peer.ask("BK_CREATE_UPDATE", &mreq));
+    let pm = parse_op(&cpp_t1_merge).unwrap();
+    assert_ne!(pm.op_flags & OP_FLAG_AUTH_PQ_HMAC, 0);
+    assert_eq!(cpp_t1_merge.len(), 5098 + 32);
+    assert_eq!(packetize_beekem(&cpp_t1_merge).len(), 22);
+    for i in 0..n {
+        if i == cpp_leaf {
+            continue;
+        }
+        swarm[i].process_op(&cpp_t1_merge).unwrap();
+    }
+    assert_eq!(
+        peer.ask("BK_STATE", &[0]).split_whitespace().last().unwrap(),
+        hex(&swarm[0].tree_hash())
+    );
+
+    // 2. Rust authors Tier-2 ML-DSA-44 Leave/Ban of #7 -> drop 5/35 chunks to test C++ BKN1 NACK!
+    let (_, op_ban7) = swarm[0].create_update(0, 1u16 << 7).unwrap();
+    assert_ne!(parse_op(&op_ban7).unwrap().op_flags & OP_FLAG_AUTH_MLDSA, 0);
+    let chunks = packetize_beekem(&op_ban7);
+    let dropped = [0usize, 7, 14, 21, chunks.len() - 1];
+    for (idx, ch) in chunks.iter().enumerate() {
+        if dropped.contains(&idx) {
+            continue;
+        }
+        assert_eq!(peer.ask("BK_OP_CHUNK", ch), "MORE");
+    }
+    // C++ emits exact 16-B BKN1 Selective Chunk NACK -> Rust retransmits ONLY the 5 missing chunks!
+    let nack = unhex(&peer.ask("BK_BUILD_NACK", &[0]));
+    assert_eq!(nack.len(), 16);
+    let (ngid, ftag, total, miss_mask) = BeeKemReassembler::parse_chunk_nack(&nack).unwrap();
+    assert_eq!(ngid, gid);
+    assert_eq!(miss_mask.count_ones() as usize, dropped.len());
+    let resent = BeeKemReassembler::select_missing_chunks(&op_ban7, ftag, total, miss_mask);
+    assert_eq!(resent.len(), dropped.len());
+
+    for i in 1..n {
+        if i == cpp_leaf {
+            continue;
+        }
+        swarm[i].process_op(&op_ban7).unwrap();
+    }
+    for ch in &resent[..resent.len() - 1] {
+        assert_eq!(peer.ask("BK_OP_CHUNK", ch), "MORE");
+    }
+    assert_eq!(
+        peer.ask("BK_OP_CHUNK", resent.last().unwrap()),
+        format!("DECRYPTED {}", hex(&swarm[0].tree_hash()))
+    );
+
+    // 3. C++ ITSELF authors a Tier-2 ML-DSA-44 Permanent Ban of #6 (using Arena 9 xi!) -> Rust verifies!
+    let mut ban6_req = vec![0u8, 0, 0x00, 1u8 << 6];
+    ban6_req.extend_from_slice(&[0xD4u8; 32]);
+    let cpp_ban6 = unhex(&peer.ask("BK_CREATE_UPDATE", &ban6_req));
+    let p_ban6 = parse_op(&cpp_ban6).unwrap();
+    assert_ne!(p_ban6.op_flags & OP_FLAG_REVOKE, 0);
+    assert_ne!(p_ban6.op_flags & OP_FLAG_AUTH_MLDSA, 0);
+    for i in 0..7 {
+        if i == cpp_leaf {
+            continue;
+        }
+        let out = swarm[i].process_op(&cpp_ban6).unwrap();
+        if i == 6 {
+            assert!(matches!(out, ApplyOpOutcome::Applied { revoked_self: true, .. }));
+        } else {
+            assert!(matches!(out, ApplyOpOutcome::Applied { decrypted_root: true, .. }));
+        }
+    }
+    assert_eq!(
+        peer.ask("BK_STATE", &[0]).split_whitespace().last().unwrap(),
+        hex(&swarm[0].tree_hash())
+    );
+}
+
+/// 7. Concurrent Split + Dynamic Mid-Flight Join (C++ Reinforcement Leaf #4 joins Partition A,
+///    Rust Leaf #5 joins Partition B) + Post-Change Tier-2 ML-DSA-44 Merge -> Tier-1 Resume!
+#[test]
+#[ignore = "Requires native C++ peer; run scripts/test_cpp_interop.sh"]
+fn cpp_pq_dual_tier_dynamic_join_and_post_change_merge() {
+    use ed25519_dalek::SigningKey;
+    use sec_mavlink::crypto::beekem::{
+        create_test_beekem_swarm_partial, derive_mldsa_from_seed, derive_mlkem_from_seed,
+        derive_x25519_from_seed, parse_op, OP_FLAG_AUTH_MLDSA, OP_FLAG_AUTH_PQ_HMAC, OP_FLAG_JOIN,
+    };
+
+    let gid = 0xB402u16;
+    let init_mask = mask_of(&[0, 1, 2, 3]);
+    let (mut swarm, ed_seeds, leaf_seeds, _) = create_test_beekem_swarm_partial(
+        gid,
+        8,
+        init_mask,
+        BeeKemMode::PqDualTier,
+        CipherSuite::ChaCha20Poly1305,
+    );
+
+    // C++ Peer is Reinforcement UAV #4 starting OUTSIDE the Genesis group!
+    let mut peer4 = Peer::new();
+    let init4 = [
+        (gid >> 8) as u8,
+        gid as u8,
+        8,
+        4,
+        BeeKemMode::PqDualTier as u8,
+        cipher_to_u8(CipherSuite::ChaCha20Poly1305),
+        (init_mask >> 8) as u8,
+        init_mask as u8,
+    ];
+    assert_eq!(peer4.ask("BK_INIT_PARTIAL", &init4), hex(&swarm[4].tree_hash()));
+    assert_eq!(peer4.ask("BK_STATE", &[0]).split_whitespace().next().unwrap(), "0");
+
+    // Partition Split: A = {#0, #1}, B = {#2, #3}
+    let (_, op_a1) = swarm[0].create_update(mask_of(&[2, 3]), 0).unwrap();
+    swarm[1].process_op(&op_a1).unwrap();
+    let (_, op_b1) = swarm[2].create_update(mask_of(&[0, 1]), 0).unwrap();
+    swarm[3].process_op(&op_b1).unwrap();
+
+    // Pre-join telemetry in A (C++ #4 MUST NOT be able to decrypt!)
+    let pre_a = swarm[1]
+        .encrypt_group_mavlink(101, 1, &Heartbeat::new_quadrotor_active())
+        .unwrap();
+
+    // A admits C++ #4 mid-flight (Tier-2 ML-DSA-44 Join), B concurrently admits #5!
+    let pk4_ed = SigningKey::from_bytes(&ed_seeds[4]).verifying_key().to_bytes();
+    let (_, pk4_x) = derive_x25519_from_seed(&leaf_seeds[4]);
+    let pk4_kem = *derive_mlkem_from_seed(&leaf_seeds[4]).encapsulation_key().as_bytes();
+    let pk4_dsa = *derive_mldsa_from_seed(&ed_seeds[4]).verifying_key().as_bytes();
+    let (_, op_join4) = swarm[0]
+        .create_join_op(4, pk4_ed, pk4_x, Some(&pk4_kem), Some(&pk4_dsa), mask_of(&[2, 3]))
+        .unwrap();
+    assert_ne!(parse_op(&op_join4).unwrap().op_flags & OP_FLAG_JOIN, 0);
+    assert_ne!(parse_op(&op_join4).unwrap().op_flags & OP_FLAG_AUTH_MLDSA, 0);
+
+    swarm[1].process_op(&op_join4).unwrap();
+    swarm[4].process_op(&op_a1).unwrap();
+    let th_after_a1 = swarm[4].tree_hash();
+    swarm[4].process_op(&op_join4).unwrap();
+
+    // Feed op_a1 (NO_KEY -> pre-join backward secrecy!) then op_join4 (DECRYPTED -> #4 enters A!)
+    assert_eq!(peer4.send_op_chunked(&op_a1), format!("NO_KEY {}", hex(&th_after_a1)));
+    assert_eq!(
+        peer4.send_op_chunked(&op_join4),
+        format!("DECRYPTED {}", hex(&swarm[4].tree_hash()))
+    );
+    assert_eq!(peer4.ask("BK_RX", &pre_a), "UNKNOWN_KEY");
+
+    // Partition B concurrently admits #5 (Tier-2 ML-DSA-44)
+    let pk5_ed = SigningKey::from_bytes(&ed_seeds[5]).verifying_key().to_bytes();
+    let (_, pk5_x) = derive_x25519_from_seed(&leaf_seeds[5]);
+    let pk5_kem = *derive_mlkem_from_seed(&leaf_seeds[5]).encapsulation_key().as_bytes();
+    let pk5_dsa = *derive_mldsa_from_seed(&ed_seeds[5]).verifying_key().as_bytes();
+    let (_, op_join5) = swarm[2]
+        .create_join_op(5, pk5_ed, pk5_x, Some(&pk5_kem), Some(&pk5_dsa), mask_of(&[0, 1]))
+        .unwrap();
+    swarm[3].process_op(&op_join5).unwrap();
+    swarm[5].process_op(&op_b1).unwrap();
+    swarm[5].process_op(&op_join5).unwrap();
+
+    // Reunion DAG Sync across all 6 UAVs + C++ #4
+    for i in [0usize, 1, 4] {
+        swarm[i].process_op(&op_b1).unwrap();
+        swarm[i].process_op(&op_join5).unwrap();
+    }
+    for i in [2usize, 3, 5] {
+        swarm[i].process_op(&op_a1).unwrap();
+        swarm[i].process_op(&op_join4).unwrap();
+    }
+    assert!(peer4.send_op_chunked(&op_b1).starts_with("NO_KEY "));
+    assert_eq!(
+        peer4.send_op_chunked(&op_join5),
+        format!("NO_KEY {}", hex(&swarm[4].tree_hash()))
+    );
+
+    // Post-Change 1-Op Merge -> auto-escalates to Tier-2 ML-DSA-44 and syncs reunion_auth_key_PQ to C++ #4!
+    let (_, op_merge6) = swarm[0].create_update(0, 0).unwrap();
+    assert_ne!(parse_op(&op_merge6).unwrap().op_flags & OP_FLAG_AUTH_MLDSA, 0);
+    for i in [1usize, 2, 3, 4, 5] {
+        swarm[i].process_op(&op_merge6).unwrap();
+    }
+    assert_eq!(
+        peer4.send_op_chunked(&op_merge6),
+        format!("DECRYPTED {}", hex(&swarm[0].tree_hash()))
+    );
+
+    // Now C++ #4 ITSELF authors a lightweight Tier-1 (+32 B PQ-HMAC!) Update -> all 5 Rust peers verify!
+    let mut ureq = vec![0u8, 0, 0, 0];
+    ureq.extend_from_slice(&[0xE5u8; 32]);
+    let cpp_tier1 = unhex(&peer4.ask("BK_CREATE_UPDATE", &ureq));
+    assert_ne!(parse_op(&cpp_tier1).unwrap().op_flags & OP_FLAG_AUTH_PQ_HMAC, 0);
+    for i in [0usize, 1, 2, 3, 5] {
+        swarm[i].process_op(&cpp_tier1).unwrap();
+    }
+    assert_eq!(
+        peer4.ask("BK_STATE", &[0]).split_whitespace().last().unwrap(),
+        hex(&swarm[0].tree_hash())
+    );
+}

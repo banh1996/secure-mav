@@ -52,8 +52,8 @@ fn test_global_position_int_extremes() {
 fn test_attitude_floating_point_precision() {
     let att = Attitude {
         time_boot_ms: 54321,
-        roll: -3.1415927,
-        pitch: 1.5707963,
+        roll: -std::f32::consts::PI,
+        pitch: std::f32::consts::FRAC_PI_2,
         yaw: 0.000001,
         rollspeed: -0.05,
         pitchspeed: 0.12,

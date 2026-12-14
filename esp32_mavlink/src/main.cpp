@@ -26,7 +26,7 @@
 #endif
 
 #ifndef BEEKEM_DEFAULT_MODE
-#define BEEKEM_DEFAULT_MODE 2
+#define BEEKEM_DEFAULT_MODE 3
 #endif
 #ifndef BEEKEM_DEFAULT_LEAVES
 #define BEEKEM_DEFAULT_LEAVES 8
@@ -101,6 +101,7 @@ static uint32_t tx_ok_count = 0;
 static unsigned long last_beacon_ms = 0;
 static unsigned long last_telem_ms  = 0;
 static unsigned long last_tick_ms   = 0;
+static unsigned long last_nack_ms   = 0;
 static unsigned long pending_merge_at_ms = 0;
 
 // ============================================================================
@@ -184,15 +185,21 @@ bool boot_init_beekem(uint16_t gid, size_t n_leaves, size_t my_leaf,
         BEEKEM_ROSTER_ED25519_PKS,
         BEEKEM_ROSTER_X25519_PKS,
         BEEKEM_INITIAL_GROUP_SECRET,
-        (mode == BeeKem::MODE_PQ_HYBRID) ? BEEKEM_ROSTER_MLKEM_EKS : nullptr
+        BeeKem::mode_is_pq(mode) ? BEEKEM_ROSTER_MLKEM_EKS : nullptr,
+        BeeKem::mode_is_dual_tier(mode) ? BEEKEM_ROSTER_MLDSA_PKS : nullptr
     );
     bk_tracker.reset(my_leaf, n_leaves, millis());
     pending_merge_at_ms = 0;
     if (ok) {
+        const char* mstr = (bk_leaf.mode == BeeKem::MODE_PQ_DUAL_TIER)
+                               ? "PQ-DualTier(ML-KEM-512+ML-DSA-44/HMAC)"
+                               : ((bk_leaf.mode == BeeKem::MODE_PQ_HYBRID)
+                                      ? "PQ-Hybrid(ML-KEM-512+X25519)"
+                                      : "Classical(X25519)");
         Serial.printf(
             "[BEEKEM INIT] N=%u Leaf=#%u Mode=%s | TreeRAM=%u B (PQ_EK=%u B, IdleDK=0 B) | Init=%.2f ms | VaultGen=#%u | FreeHeap=%u B\r\n",
             (unsigned)bk_leaf.num_leaves, (unsigned)bk_leaf.leaf_idx,
-            (bk_leaf.mode == BeeKem::MODE_PQ_HYBRID) ? "PQ-Hybrid(ML-KEM-512+X25519)" : "Classical(X25519)",
+            mstr,
             (unsigned)bk_leaf.active_tree_ram_bytes(),
             (unsigned)bk_leaf.active_pq_ek_bytes(),
             bk_leaf.last_init_us / 1000.0f,
@@ -391,6 +398,34 @@ void handle_beekem_control(
         }
         return;
     }
+
+    // BKN1: 16-Byte Selective Chunk-Bitmap NACK -> Retransmit ONLY missing "SC" chunks!
+    if (len == BeeKem::NACK_LEN && memcmp(frame, "BKN1", 4) == 0) {
+        uint16_t ngid = 0;
+        uint8_t ftag = 0, total = 0;
+        uint64_t miss_mask = 0;
+        if (BeeKem::Reassembler::parse_chunk_nack(frame, len, &ngid, &ftag, &total, &miss_mask) &&
+            ngid == bk_leaf.group_id) {
+            size_t clen = 0;
+            const uint8_t* cached = bk_leaf.get_cached_op_by_frame_tag(ftag, total, &clen);
+            if (cached && clen > 0) {
+                for (uint8_t idx = 0; idx < total; ++idx) {
+                    if ((miss_mask & (1ULL << idx)) != 0) {
+                        size_t plen = BeeKem::build_chunk(cached, clen, idx, tx_chunk_buf);
+                        if (plen > 0) {
+#if !BEEKEM_TRANSPORT_ESPNOW
+                            send_raw(ip, port, tx_chunk_buf, plen);
+#else
+                            send_espnow_raw(tx_chunk_buf, plen);
+#endif
+                            delay(2);
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
 }
 
 void handle_incoming_frame(
@@ -476,9 +511,12 @@ void print_status() {
     Serial.printf("  * ESP32 UDP Endpoint : %s:%u (MAC: %s)\r\n",
                   WiFi.localIP().toString().c_str(), LOCAL_UDP_PORT, WiFi.macAddress().c_str());
 #endif
-    Serial.printf("  * BeeKEM Mode        : %s | Idle Plaintext mlkem_dk: 0 B (32-B Seed Vaulted)\r\n",
-                  (bk_leaf.mode == BeeKem::MODE_PQ_HYBRID) ? "PQ-Hybrid (ML-KEM-512 + X25519 + Rootless ek)"
-                                                           : "Classical (X25519 + Ed25519)");
+    Serial.printf("  * BeeKEM Mode        : %s | Idle Plaintext dk/sk: 0 B (Vaulted Seeds)\r\n",
+                  (bk_leaf.mode == BeeKem::MODE_PQ_DUAL_TIER)
+                      ? "PQ-DualTier (ML-KEM-512 + Tier-1 PQ-HMAC / Tier-2 ML-DSA-44)"
+                      : ((bk_leaf.mode == BeeKem::MODE_PQ_HYBRID)
+                             ? "PQ-Hybrid (ML-KEM-512 + X25519 + Rootless ek)"
+                             : "Classical (X25519 + Ed25519)"));
     Serial.printf("  * BeeKEM Group       : GID=0x%04X | N=%u | Leaf=#%u | InGroup=%s | Lamp=%u\r\n",
                   bk_leaf.group_id, (unsigned)bk_leaf.num_leaves, (unsigned)bk_leaf.leaf_idx,
                   bk_leaf.in_group ? "YES" : "REVOKED", bk_leaf.lamport);
@@ -499,9 +537,11 @@ void poll_serial() {
             print_status();
         } else if (c == 'm' || c == 'M') {
 #if BEEKEM_PROVISIONED
-            BeeKem::Mode next_mode = (bk_leaf.mode == BeeKem::MODE_PQ_HYBRID)
-                                         ? BeeKem::MODE_CLASSICAL
-                                         : BeeKem::MODE_PQ_HYBRID;
+            BeeKem::Mode next_mode = (bk_leaf.mode == BeeKem::MODE_CLASSICAL)
+                                         ? BeeKem::MODE_PQ_HYBRID
+                                         : ((bk_leaf.mode == BeeKem::MODE_PQ_HYBRID)
+                                                ? BeeKem::MODE_PQ_DUAL_TIER
+                                                : BeeKem::MODE_CLASSICAL);
             boot_init_beekem(bk_leaf.group_id, bk_leaf.num_leaves, bk_leaf.leaf_idx,
                              next_mode, bk_leaf.cipher_suite);
             print_status();
@@ -528,6 +568,7 @@ void setup() {
 
 #if BEEKEM_TRANSPORT_ESPNOW
     WiFi.mode(WIFI_STA);
+    WiFi.setSleep(false); // Keep RF TRNG live for 10-Arena KeyVault!
     WiFi.disconnect(false, true);
     esp_wifi_set_channel(BEEKEM_ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE);
     esp_wifi_set_promiscuous(true);
@@ -681,7 +722,16 @@ void loop() {
             }
         }
 
-        // 4. Periodic 2 Hz encrypted Group SMEP-BK MAVLink v2 Broadcast Telemetry
+        // 4. Selective 16-Byte BKN1 Chunk-Bitmap NACK when an incoming multi-chunk op stalls (> 120 ms)
+        if (bk_reasm.is_incomplete() && bk_reasm.age_ms(now) >= 120 && (now - last_nack_ms) >= 150) {
+            uint8_t nack[BeeKem::NACK_LEN];
+            if (bk_reasm.build_chunk_nack(nack) == BeeKem::NACK_LEN) {
+                send_espnow_raw(nack, sizeof(nack));
+                last_nack_ms = now;
+            }
+        }
+
+        // 5. Periodic 2 Hz encrypted Group SMEP-BK MAVLink v2 Broadcast Telemetry
         if (now - last_telem_ms >= 500) {
             last_telem_ms = now;
             uint8_t wire[280];

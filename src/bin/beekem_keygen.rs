@@ -14,8 +14,8 @@ use ed25519_dalek::SigningKey;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use sec_mavlink::crypto::beekem::{
-    derive_mlkem_from_seed, derive_x25519_from_seed, hex_decode, hex_encode,
-    BeeKemProvisioningConfig, MAX_LEAVES,
+    derive_mldsa_from_seed, derive_mlkem_from_seed, derive_x25519_from_seed, hex_decode,
+    hex_encode, BeeKemProvisioningConfig, MAX_LEAVES,
 };
 use std::fmt::Write as FmtWrite;
 use std::fs;
@@ -52,7 +52,7 @@ fn fmt_c_bytes(bytes: &[u8]) -> String {
 
 fn main() {
     let args = Args::parse();
-    assert!(args.max_leaves == 4 || args.max_leaves == 8 || args.max_leaves == 16);
+    assert!(args.max_leaves == 2 || args.max_leaves == 4 || args.max_leaves == 8 || args.max_leaves == 16);
     assert!(args.esp32_leaf < args.max_leaves && args.max_leaves <= MAX_LEAVES);
 
     let cfg = if let Some(ref existing) = args.from_json {
@@ -96,6 +96,7 @@ fn main() {
     let mut ed_pks = Vec::with_capacity(cfg.max_leaves);
     let mut x_pks = Vec::with_capacity(cfg.max_leaves);
     let mut mlkem_eks = Vec::with_capacity(cfg.max_leaves);
+    let mut mldsa_pks = Vec::with_capacity(cfg.max_leaves);
     for i in 0..cfg.max_leaves {
         let es_v = hex_decode(&cfg.member_ed25519_seeds_hex[i]).unwrap();
         let ls_v = hex_decode(&cfg.member_leaf_seeds_hex[i]).unwrap();
@@ -108,6 +109,7 @@ fn main() {
         let (_, xpk) = derive_x25519_from_seed(&ls);
         x_pks.push(xpk);
         mlkem_eks.push(*derive_mlkem_from_seed(&ls).encapsulation_key().as_bytes());
+        mldsa_pks.push(*derive_mldsa_from_seed(&es).verifying_key().as_bytes());
     }
 
     let mut hdr = String::new();
@@ -140,6 +142,13 @@ fn main() {
     let _ = writeln!(hdr, "static const uint8_t BEEKEM_ROSTER_MLKEM_EKS[{}][800] = {{", cfg.max_leaves);
     for ek in &mlkem_eks {
         let _ = writeln!(hdr, "    {{ {} }},", fmt_c_bytes(ek));
+    }
+    let _ = writeln!(hdr, "}};\n");
+
+    let _ = writeln!(hdr, "// Stored in Flash DROM (0 B DRAM!) for Risk-Adaptive Dual-Tier ML-DSA-44 verification:");
+    let _ = writeln!(hdr, "static const uint8_t BEEKEM_ROSTER_MLDSA_PKS[{}][1312] = {{", cfg.max_leaves);
+    for pk in &mldsa_pks {
+        let _ = writeln!(hdr, "    {{ {} }},", fmt_c_bytes(pk));
     }
     let _ = writeln!(hdr, "}};");
 

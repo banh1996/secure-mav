@@ -31,6 +31,7 @@
 
 #include "esp32_whitebox_vault.h"
 #include "ml_kem_512.h"
+#include "ml_dsa_44.h"
 #include "sec_mavlink_esp32.h"
 
 namespace BeeKem {
@@ -59,21 +60,33 @@ static constexpr size_t CLASSICAL_PK_LEN      = 33; // 1 + 32
 static constexpr size_t CLASSICAL_CT_LEN      = 38; // 1 + 1 + 4 + 32 (shared op_eph_x25519_pk!)
 static constexpr size_t PQ_HYBRID_PK_NONROOT  = 1 + 32 + MlKem512::EK_BYTES; // 833 B
 static constexpr size_t PQ_HYBRID_PK_ROOT     = 1 + 32; // 33 B (Rootless mlkem_ek!)
-static constexpr size_t PQ_HYBRID_CT_LEN      = 1 + 1 + 4 + MlKem512::CT_BYTES + 32; // 806 B
-static constexpr size_t SYNC_REQ_LEN          = 24;
+static constexpr size_t PQ_HYBRID_CT_LEN            = 1 + 1 + 4 + MlKem512::CT_BYTES + 32; // 806 B
+static constexpr size_t SYNC_REQ_LEN                = 24;
+static constexpr size_t NACK_LEN                    = 16; // "BKN1"(4) + gid(2) + ftag(1) + total(1) + missing_mask(8)
+static constexpr size_t PQ_HMAC_LEN                 = 32;
+static constexpr size_t JOIN_PAYLOAD_CLASSICAL_LEN  = 1 + 32 + 32; // 65 B
+static constexpr size_t JOIN_PAYLOAD_PQ_HYBRID_LEN  = 1 + 32 + 32 + MlKem512::EK_BYTES; // 865 B
+static constexpr size_t JOIN_PAYLOAD_PQ_DUAL_LEN    = 1 + 32 + 32 + MlKem512::EK_BYTES + MlDsa44::PK_BYTES; // 2,177 B
 
-static constexpr uint8_t OP_FLAG_SPLIT    = 0x01;
-static constexpr uint8_t OP_FLAG_MERGE    = 0x02;
-static constexpr uint8_t OP_FLAG_REVOKE   = 0x04;
+static constexpr uint8_t OP_FLAG_SPLIT        = 0x01;
+static constexpr uint8_t OP_FLAG_MERGE        = 0x02;
+static constexpr uint8_t OP_FLAG_REVOKE       = 0x04;
+static constexpr uint8_t OP_FLAG_JOIN         = 0x08;
+static constexpr uint8_t OP_FLAG_AUTH_PQ_HMAC = 0x10;
+static constexpr uint8_t OP_FLAG_AUTH_MLDSA   = 0x20;
 
 static constexpr uint8_t SMEP_MAGIC_V2       = 0xFD;
 static constexpr uint8_t SMEP_INCOMPAT_FLAG  = 0x80;
 static constexpr uint32_t SMEP_CONTAINER_ID  = 0x00FE00;
 
 enum Mode : uint8_t {
-    MODE_CLASSICAL = 1,
-    MODE_PQ_HYBRID = 2,
+    MODE_CLASSICAL    = 1,
+    MODE_PQ_HYBRID    = 2,
+    MODE_PQ_DUAL_TIER = 3, // ML-KEM-512 + X25519 + Risk-Adaptive Tier-1 PQ-HMAC (+32B) / Tier-2 ML-DSA-44 (+2,420B)
 };
+
+inline bool mode_is_pq(Mode m) { return m == MODE_PQ_HYBRID || m == MODE_PQ_DUAL_TIER; }
+inline bool mode_is_dual_tier(Mode m) { return m == MODE_PQ_DUAL_TIER; }
 
 enum ApplyStatus : int8_t {
     APPLY_ERR             = -1,
@@ -233,6 +246,81 @@ inline bool derive_mlkem_ek_from_seed(const uint8_t node_seed[32], uint8_t out_e
     return ok;
 }
 
+inline void derive_mldsa_seed(const uint8_t ed25519_seed[32], uint8_t out_xi[MlDsa44::SEED_BYTES]) {
+    hkdf_expand_32(ed25519_seed, reinterpret_cast<const uint8_t*>("BEEKEM-MLDSA44-SEED"), 19, out_xi);
+}
+
+inline bool is_valid_mldsa_pk(const uint8_t* pk) {
+    return pk != nullptr && !is_all_zero(pk, MlDsa44::PK_BYTES);
+}
+
+inline bool derive_mldsa_pk_from_ed_seed(const uint8_t ed25519_seed[32], uint8_t out_pk[MlDsa44::PK_BYTES]) {
+    uint8_t* sk = new (std::nothrow) uint8_t[MlDsa44::SK_BYTES];
+    if (!sk) return false;
+    uint8_t xi[MlDsa44::SEED_BYTES];
+    derive_mldsa_seed(ed25519_seed, xi);
+    bool ok = MlDsa44::keygen_from_seed(xi, out_pk, sk);
+    wipe(xi, sizeof(xi));
+    wipe(sk, MlDsa44::SK_BYTES);
+    delete[] sk;
+    return ok;
+}
+
+// Transiently expand 2,560-B ML-DSA-44 secret key from vaulted 32-B seed xi, sign deterministically, and wipe!
+inline bool sign_mldsa_from_seed(const uint8_t xi[MlDsa44::SEED_BYTES],
+                                 const uint8_t* msg, size_t msg_len,
+                                 uint8_t out_sig[MlDsa44::SIG_BYTES]) {
+    struct DsaBuf {
+        uint8_t pk[MlDsa44::PK_BYTES];
+        uint8_t sk[MlDsa44::SK_BYTES];
+    };
+    DsaBuf* b = new (std::nothrow) DsaBuf();
+    if (!b) return false;
+    uint8_t zero_rnd[32] = {};
+    bool ok = MlDsa44::keygen_from_seed(xi, b->pk, b->sk) &&
+              MlDsa44::sign_with_rnd(b->sk, msg, msg_len, zero_rnd, out_sig);
+    wipe(b, sizeof(DsaBuf));
+    delete b;
+    return ok;
+}
+
+inline void derive_reunion_key_from_root(
+    uint16_t gid, const uint8_t op_id[OP_ID_LEN], const uint8_t root_secret[32],
+    uint8_t out_key[32]
+) {
+    uint8_t prk[32], info[32];
+    hkdf_extract(reinterpret_cast<const uint8_t*>("BEEKEM-REUN-SALT"), 16, root_secret, 32, prk);
+    memcpy(info, "BEEKEM-REUN-K1", 14);
+    put_u16_be(info + 14, gid);
+    memcpy(info + 16, op_id, OP_ID_LEN);
+    hkdf_expand_32(prk, info, sizeof(info), out_key);
+    wipe(prk, sizeof(prk));
+}
+
+inline void compute_pq_hmac(const uint8_t reunion_key[32], const uint8_t* body, size_t body_len,
+                            uint8_t out_mac[PQ_HMAC_LEN]) {
+    hmac_sha256(reunion_key, 32,
+                reinterpret_cast<const uint8_t*>("BEEKEM-PQHMAC-V1"), 16,
+                body, body_len, out_mac);
+}
+
+inline void compute_join_leaf_init_op_id(uint16_t gid, uint8_t join_leaf, uint8_t out[OP_ID_LEN]) {
+    SHA256 h;
+    h.reset();
+    h.update("BEEKEM-JOIN-LEAF", 16);
+    uint8_t hdr[3] = {static_cast<uint8_t>(gid >> 8), static_cast<uint8_t>(gid & 0xFF), join_leaf};
+    h.update(hdr, 3);
+    uint8_t full[32];
+    h.finalize(full, 32);
+    memcpy(out, full, OP_ID_LEN);
+}
+
+inline bool ct_equal_32(const uint8_t a[32], const uint8_t b[32]) {
+    uint8_t diff = 0;
+    for (int i = 0; i < 32; ++i) diff |= static_cast<uint8_t>(a[i] ^ b[i]);
+    return diff == 0;
+}
+
 inline bool seal_x25519_secret_shared_eph(
     uint16_t gid, uint8_t target_node, const uint8_t target_op_prefix[4],
     const uint8_t target_xpk[32], const uint8_t secret[32], const uint8_t clamped_eph_sk[32],
@@ -367,39 +455,6 @@ inline bool unseal_hybrid_secret(
     for (int i = 0; i < 32; ++i) out_secret[i] = masked[i] ^ mask[i];
     wipe(mask, sizeof(mask));
     return true;
-}
-
-inline void seal_x25519_secret_with_eph(
-    uint16_t gid, uint8_t target_node, const uint8_t target_op_prefix[4],
-    const uint8_t target_xpk[32], const uint8_t secret[32], const uint8_t eph_raw[32],
-    uint8_t out_eph_pk[32], uint8_t out_masked[32]
-) {
-    uint8_t esk[32], esk_c[32], ss[32];
-    memcpy(esk, eph_raw, 32);
-    esk[0]  &= 248;
-    esk[31] &= 127;
-    esk[31] |= 64;
-    memcpy(esk_c, esk, 32);
-    Curve25519::eval(out_eph_pk, esk_c, nullptr);
-    memcpy(esk_c, esk, 32);
-    Curve25519::eval(ss, esk_c, target_xpk);
-
-    uint8_t info[20];
-    memcpy(info, "BEEKEM-WRAP01", 13);
-    put_u16_be(info + 13, gid);
-    info[15] = target_node;
-    memcpy(info + 16, target_op_prefix, 4);
-
-    uint8_t prk[32], mask[32];
-    hkdf_extract(reinterpret_cast<const uint8_t*>("BEEKEM-WRAP-SALT"), 16, ss, 32, prk);
-    hkdf_expand_32(prk, info, sizeof(info), mask);
-    for (int i = 0; i < 32; ++i) out_masked[i] = secret[i] ^ mask[i];
-
-    wipe(esk, sizeof(esk));
-    wipe(esk_c, sizeof(esk_c));
-    wipe(ss, sizeof(ss));
-    wipe(prk, sizeof(prk));
-    wipe(mask, sizeof(mask));
 }
 
 inline bool unseal_x25519_secret(
@@ -641,6 +696,45 @@ public:
         }
         return nullptr;
     }
+
+    bool is_incomplete() const { return active && missing_mask() != 0; }
+    uint32_t age_ms(uint32_t now_ms) const { return active ? (now_ms - started_ms) : 0; }
+
+    uint64_t missing_mask() const {
+        if (!active || total_chunks == 0) return 0;
+        uint64_t full_mask = (total_chunks == 64) ? ~0ULL : ((1ULL << total_chunks) - 1ULL);
+        return full_mask & ~received_mask;
+    }
+
+    // Build 16-byte BKN1 Selective Chunk-Bitmap NACK for currently missing chunks
+    size_t build_chunk_nack(uint8_t out[NACK_LEN]) const {
+        uint64_t miss = missing_mask();
+        if (!active || miss == 0) return 0;
+        memcpy(out, "BKN1", 4);
+        put_u16_be(out + 4, group_id);
+        out[6] = frame_tag;
+        out[7] = total_chunks;
+        for (int i = 0; i < 8; ++i) {
+            out[8 + i] = static_cast<uint8_t>((miss >> (56 - i * 8)) & 0xFFu);
+        }
+        return NACK_LEN;
+    }
+
+    static bool parse_chunk_nack(const uint8_t* wire, size_t len,
+                                 uint16_t* out_gid, uint8_t* out_ftag,
+                                 uint8_t* out_total, uint64_t* out_missing) {
+        if (len != NACK_LEN || memcmp(wire, "BKN1", 4) != 0) return false;
+        uint8_t total = wire[7];
+        if (total < 2 || total > MAX_CHUNKS) return false;
+        uint64_t miss = 0;
+        for (int i = 0; i < 8; ++i) miss = (miss << 8) | wire[8 + i];
+        if (miss == 0) return false;
+        if (out_gid)     *out_gid = get_u16_be(wire + 4);
+        if (out_ftag)    *out_ftag = wire[6];
+        if (out_total)   *out_total = total;
+        if (out_missing) *out_missing = miss;
+        return true;
+    }
 };
 
 // ============================================================================
@@ -778,7 +872,6 @@ struct PublicNode {
     uint8_t     num_versions = 0;
     NodeVersion versions[MAX_CONFLICTS];
 
-    bool is_blank() const { return num_versions == 0; }
     bool is_conflicted() const { return num_versions > 1; }
     const NodeVersion* unconflicted() const {
         return (num_versions == 1) ? &versions[0] : nullptr;
@@ -1016,13 +1109,21 @@ public:
     bool            in_group      = false;
 
     uint32_t        lamport       = 0;
+    uint16_t        joined_mask   = 0;
     uint16_t        revoked_mask  = 0;
+
+    // Risk-Adaptive Dual-Tier Post-Quantum Authentication state (`MODE_PQ_DUAL_TIER`):
+    // `reunion_auth_key` is derived from Genesis `init_secret` and rotated on every converged
+    // Tier-2 ML-DSA-44 op (`root_secret`), enabling 32-B Tier-1 PQ-HMAC with 0-op PCS!
+    uint8_t         reunion_auth_key[32] = {};
+    bool            has_reunion_key      = false;
+    bool            reunion_dirty        = false;
 
     // 10-Arena Physical Memory Scattering KeyVault (5,120 / 8,192 B RTC_SLOW = 62.5%):
     //   Arenas 0..3 : 4 Active Causal Root Traffic Keys (dual-key grace + concurrent merges)
     //   Arena  4    : Ed25519 Long-Term Leaf Signing Seed (32 B)
     //   Arenas 5..8 : Seed-Vaulted BeeKEM Direct-Path Secrets [0..3]
-    //   Arena  9    : Reserved for Phase 2 Post-Quantum (ML-DSA-44 seed xi)
+    //   Arena  9    : FIPS 204 ML-DSA-44 Signing Seed xi (32 B, 0 B idle 2,560-B sk in DRAM!)
     CausalVaultSlot  key_ring[MAX_ACTIVE_KEYS];
     Esp32SeedVault   ed25519_vault;
     LevelSecretVault level_secrets[MAX_DEPTH];
@@ -1031,6 +1132,9 @@ public:
     // Compact Conflict-Key Ratchet Tree (exact 2*N - 1 nodes active; <= 7.1 KiB for N=16!)
     PublicNode      nodes[MAX_NODES];
     uint8_t         leaf_ed_pks[MAX_LEAVES][32] = {};
+    // Flash DROM pointers (0 B DRAM!) for pre-provisioned peers; owned heap ONLY for mid-flight joins
+    const uint8_t*  leaf_mldsa_pks[MAX_LEAVES] = {};
+    bool            leaf_mldsa_pk_owned[MAX_LEAVES] = {};
     uint8_t         cached_tree_hash[32] = {};
 
     // Causal DAG Heads & Bounded History Ring (MAX_DAG_OPS = 64)
@@ -1069,9 +1173,39 @@ public:
           level_secrets{LevelSecretVault(5), LevelSecretVault(6), LevelSecretVault(7), LevelSecretVault(8)},
           pq_reserved_vault(9) {}
 
-    ~BeeKemLeaf() { clear_caches(); }
+    ~BeeKemLeaf() {
+        clear_caches();
+        clear_mldsa_pks();
+        wipe(reunion_auth_key, sizeof(reunion_auth_key));
+    }
     BeeKemLeaf(const BeeKemLeaf&) = delete;
     BeeKemLeaf& operator=(const BeeKemLeaf&) = delete;
+
+    void clear_mldsa_pks() {
+        for (size_t i = 0; i < MAX_LEAVES; ++i) {
+            if (leaf_mldsa_pk_owned[i] && leaf_mldsa_pks[i] != nullptr) {
+                delete[] const_cast<uint8_t*>(leaf_mldsa_pks[i]);
+            }
+            leaf_mldsa_pks[i] = nullptr;
+            leaf_mldsa_pk_owned[i] = false;
+        }
+    }
+
+    bool set_leaf_mldsa_pk_owned(size_t leaf, const uint8_t* pk_bytes) {
+        if (leaf >= MAX_LEAVES) return false;
+        if (leaf_mldsa_pk_owned[leaf] && leaf_mldsa_pks[leaf] != nullptr) {
+            delete[] const_cast<uint8_t*>(leaf_mldsa_pks[leaf]);
+        }
+        leaf_mldsa_pks[leaf] = nullptr;
+        leaf_mldsa_pk_owned[leaf] = false;
+        if (!pk_bytes) return true;
+        uint8_t* p = new (std::nothrow) uint8_t[MlDsa44::PK_BYTES];
+        if (!p) return false;
+        memcpy(p, pk_bytes, MlDsa44::PK_BYTES);
+        leaf_mldsa_pks[leaf] = p;
+        leaf_mldsa_pk_owned[leaf] = true;
+        return true;
+    }
 
     void clear_caches() {
         for (size_t i = 0; i < MAX_CACHED_RAW; ++i) raw_cache[i].clear();
@@ -1101,7 +1235,11 @@ public:
     }
 
     size_t active_tree_ram_bytes() const {
-        return node_count(num_leaves) * sizeof(PublicNode) + num_leaves * 32 + active_pq_ek_bytes();
+        size_t dsa_heap = 0;
+        for (size_t i = 0; i < num_leaves; ++i) {
+            if (leaf_mldsa_pk_owned[i] && leaf_mldsa_pks[i] != nullptr) dsa_heap += MlDsa44::PK_BYTES;
+        }
+        return node_count(num_leaves) * sizeof(PublicNode) + num_leaves * 32 + active_pq_ek_bytes() + dsa_heap;
     }
 
     uint32_t total_vault_generations() const {
@@ -1151,6 +1289,20 @@ public:
             h.update(meta, 2);
             h.update(leaf_ed_pks[x / 2], 32);
             h.update(rev_be, 2);
+            if (mode_is_dual_tier(mode)) {
+                uint8_t j_be[2];
+                put_u16_be(j_be, joined_mask);
+                h.update(j_be, 2);
+                const uint8_t* dpk = leaf_mldsa_pks[x / 2];
+                if (dpk != nullptr) {
+                    uint8_t d_dig[32];
+                    SHA256 dh;
+                    dh.reset();
+                    dh.update(dpk, MlDsa44::PK_BYTES);
+                    dh.finalize(d_dig, 32);
+                    h.update(d_dig, 32);
+                }
+            }
             for (uint8_t i = 0; i < nd.num_versions; ++i) {
                 uint8_t cov_be[2];
                 put_u16_be(cov_be, nd.versions[i].covered_mask);
@@ -1245,7 +1397,9 @@ public:
         e.author_leaf = author;
         e.lamport = op_lamport;
 
-        // Update heads: remove parents, add op_id, sort canonically
+        // Update heads: remove parents, add op_id, sort canonically, then truncate to MAX_PARENTS
+        // (matches Rust `insert_dag_entry` sort-before-truncate parity!)
+        uint8_t tmp_heads[MAX_PARENTS + 1][OP_ID_LEN];
         uint8_t new_n = 0;
         for (uint8_t i = 0; i < num_heads; ++i) {
             bool is_p = false;
@@ -1253,28 +1407,29 @@ public:
                 if (memcmp(heads[i], parents[j], OP_ID_LEN) == 0) { is_p = true; break; }
             }
             if (!is_p) {
-                if (new_n != i) memcpy(heads[new_n], heads[i], OP_ID_LEN);
-                new_n++;
+                memcpy(tmp_heads[new_n++], heads[i], OP_ID_LEN);
             }
         }
         bool already = false;
         for (uint8_t i = 0; i < new_n; ++i) {
-            if (memcmp(heads[i], op_id, OP_ID_LEN) == 0) { already = true; break; }
+            if (memcmp(tmp_heads[i], op_id, OP_ID_LEN) == 0) { already = true; break; }
         }
-        if (!already && new_n < MAX_PARENTS) {
-            memcpy(heads[new_n++], op_id, OP_ID_LEN);
+        if (!already && new_n < MAX_PARENTS + 1) {
+            memcpy(tmp_heads[new_n++], op_id, OP_ID_LEN);
         }
-        num_heads = new_n;
-        // Insertion sort heads ascending
-        for (uint8_t i = 1; i < num_heads; ++i) {
+        for (uint8_t i = 1; i < new_n; ++i) {
             uint8_t key[OP_ID_LEN];
-            memcpy(key, heads[i], OP_ID_LEN);
+            memcpy(key, tmp_heads[i], OP_ID_LEN);
             int j = static_cast<int>(i) - 1;
-            while (j >= 0 && memcmp(heads[j], key, OP_ID_LEN) > 0) {
-                memcpy(heads[j + 1], heads[j], OP_ID_LEN);
+            while (j >= 0 && memcmp(tmp_heads[j], key, OP_ID_LEN) > 0) {
+                memcpy(tmp_heads[j + 1], tmp_heads[j], OP_ID_LEN);
                 --j;
             }
-            memcpy(heads[j + 1], key, OP_ID_LEN);
+            memcpy(tmp_heads[j + 1], key, OP_ID_LEN);
+        }
+        num_heads = (new_n > MAX_PARENTS) ? static_cast<uint8_t>(MAX_PARENTS) : new_n;
+        for (uint8_t i = 0; i < num_heads; ++i) {
+            memcpy(heads[i], tmp_heads[i], OP_ID_LEN);
         }
 
         // Cache raw BKO1 op for answering BKQ1 sync requests
@@ -1302,6 +1457,20 @@ public:
         return nullptr;
     }
 
+    // Look up a cached raw BKO1 frame matching a 16-byte BKN1 Selective Chunk NACK!
+    const uint8_t* get_cached_op_by_frame_tag(uint8_t ftag, uint8_t total_chunks, size_t* out_len) const {
+        for (size_t i = 0; i < MAX_CACHED_RAW; ++i) {
+            if (raw_cache[i].valid && raw_cache[i].data && raw_cache[i].len > 0) {
+                if (chunk_count(raw_cache[i].len) == static_cast<size_t>(total_chunks) &&
+                    compute_frame_tag(raw_cache[i].data, raw_cache[i].len) == ftag) {
+                    *out_len = raw_cache[i].len;
+                    return raw_cache[i].data;
+                }
+            }
+        }
+        return nullptr;
+    }
+
     // ------------------------------------------------------------------------
     // INITIALIZATION FROM PUBLIC MISSION ROSTER (ZERO PEER SECRETS IN FLASH!)
     // ------------------------------------------------------------------------
@@ -1313,21 +1482,40 @@ public:
         const uint8_t all_ed_pks[][32],
         const uint8_t all_leaf_x25519_pks[][32],
         const uint8_t initial_secret[32],
-        const uint8_t (*all_leaf_mlkem_eks)[MlKem512::EK_BYTES] = nullptr
+        const uint8_t (*all_leaf_mlkem_eks)[MlKem512::EK_BYTES] = nullptr,
+        const uint8_t (*all_leaf_mldsa_pks)[MlDsa44::PK_BYTES] = nullptr,
+        uint16_t initial_active_mask = 0xFFFFu
     ) {
         if (!is_valid_swarm_size(n_leaves) || my_leaf >= n_leaves) return false;
-        if (m == MODE_PQ_HYBRID && all_leaf_mlkem_eks == nullptr) return false;
-        if (m == MODE_PQ_HYBRID) {
+        uint16_t all_m = all_leaves_mask(n_leaves);
+        uint16_t active_mask = initial_active_mask & all_m;
+        bool is_joining_outside = ((active_mask & (1u << my_leaf)) == 0);
+
+        if (mode_is_pq(m) && all_leaf_mlkem_eks == nullptr) return false;
+        if (mode_is_dual_tier(m) && all_leaf_mldsa_pks == nullptr) return false;
+        if (mode_is_pq(m)) {
             for (size_t i = 0; i < n_leaves; ++i) {
-                if (!is_valid_mlkem_ek(all_leaf_mlkem_eks[i])) return false;
+                if (((active_mask & (1u << i)) != 0 || i == my_leaf) && !is_valid_mlkem_ek(all_leaf_mlkem_eks[i])) {
+                    return false;
+                }
+            }
+        }
+        if (mode_is_dual_tier(m)) {
+            for (size_t i = 0; i < n_leaves; ++i) {
+                if (((active_mask & (1u << i)) != 0 || i == my_leaf) && !is_valid_mldsa_pk(all_leaf_mldsa_pks[i])) {
+                    return false;
+                }
             }
         }
         uint32_t t0 = now_us();
 
         clear_caches();
+        clear_mldsa_pks();
         for (size_t i = 0; i < MAX_ACTIVE_KEYS; ++i) key_ring[i].wipe_slot();
         for (size_t i = 0; i < MAX_DEPTH; ++i) level_secrets[i].clear();
         for (size_t i = 0; i < MAX_NODES; ++i) nodes[i].clear_all();
+        memset(leaf_ed_pks, 0, sizeof(leaf_ed_pks));
+        wipe(reunion_auth_key, sizeof(reunion_auth_key));
 
         group_id = gid;
         num_leaves = n_leaves;
@@ -1335,31 +1523,46 @@ public:
         mode = m;
         cipher_suite = suite;
         lamport = 0;
+        joined_mask = active_mask;
         revoked_mask = 0;
+        has_reunion_key = false;
+        reunion_dirty = false;
         tx_counter = 0;
         tx_seq = 0;
         dag_count = 0;
         num_heads = 0;
-        in_group = true;
+        in_group = !is_joining_outside;
 
         ed25519_vault.seal(my_ed25519_seed);
+        if (mode_is_dual_tier(m)) {
+            uint8_t dsa_xi[MlDsa44::SEED_BYTES];
+            derive_mldsa_seed(my_ed25519_seed, dsa_xi);
+            pq_reserved_vault.seal(dsa_xi);
+            wipe(dsa_xi, sizeof(dsa_xi));
+        } else {
+            pq_reserved_vault.clear();
+        }
 
         uint8_t gen_id[OP_ID_LEN];
         compute_genesis_op_id(gid, n_leaves, initial_secret, gen_id);
 
         for (size_t i = 0; i < n_leaves; ++i) {
+            if ((active_mask & (1u << i)) == 0) continue;
             memcpy(leaf_ed_pks[i], all_ed_pks[i], 32);
+            if (mode_is_dual_tier(m)) {
+                leaf_mldsa_pks[i] = all_leaf_mldsa_pks[i]; // Flash DROM pointer (0 B DRAM!)
+                leaf_mldsa_pk_owned[i] = false;
+            }
             size_t ln = leaf_to_node(i);
             nodes[ln].num_versions = 1;
             memcpy(nodes[ln].versions[0].op_id, gen_id, OP_ID_LEN);
             memcpy(nodes[ln].versions[0].x25519_pk, all_leaf_x25519_pks[i], 32);
             nodes[ln].versions[0].author_leaf = static_cast<uint8_t>(i);
             nodes[ln].versions[0].covered_mask = static_cast<uint16_t>(1u << i);
-            if (m == MODE_PQ_HYBRID) {
+            if (mode_is_pq(m)) {
                 if (i == my_leaf) {
                     if (!nodes[ln].versions[0].set_self_path_ek_hash(all_leaf_mlkem_eks[i])) return false;
                 } else {
-                    // Borrow directly from ESP32 Flash DROM (0 B DRAM heap!)
                     nodes[ln].versions[0].set_drom_mlkem_ek(all_leaf_mlkem_eks[i]);
                 }
             }
@@ -1369,14 +1572,22 @@ public:
         size_t rnode = root_node(n_leaves);
         size_t my_dp[MAX_DEPTH];
         direct_path(my_leaf, n_leaves, my_dp);
-        level_secrets[0].push_secret(static_cast<uint8_t>(leaf_to_node(my_leaf)), gen_id, my_leaf_seed, true);
+        if (is_joining_outside) {
+            uint8_t jinit_id[OP_ID_LEN];
+            compute_join_leaf_init_op_id(gid, static_cast<uint8_t>(my_leaf), jinit_id);
+            level_secrets[0].push_secret(static_cast<uint8_t>(leaf_to_node(my_leaf)), jinit_id, my_leaf_seed, true);
+        } else {
+            level_secrets[0].push_secret(static_cast<uint8_t>(leaf_to_node(my_leaf)), gen_id, my_leaf_seed, true);
+        }
 
-        uint8_t* tmp_ek = (m == MODE_PQ_HYBRID) ? new (std::nothrow) uint8_t[MlKem512::EK_BYTES] : nullptr;
-        if (m == MODE_PQ_HYBRID && !tmp_ek) return false;
+        uint8_t* tmp_ek = mode_is_pq(m) ? new (std::nothrow) uint8_t[MlKem512::EK_BYTES] : nullptr;
+        if (mode_is_pq(m) && !tmp_ek) return false;
 
         uint8_t root_secret[32] = {};
         size_t nn = node_count(n_leaves);
         for (size_t p = 1; p < nn; p += 2) {
+            uint16_t cov = active_mask & subtree_leaf_mask(p);
+            if (cov == 0) continue;
             uint8_t info[17];
             memcpy(info, "BEEKEM-INIT-NODE", 16);
             info[16] = static_cast<uint8_t>(p);
@@ -1389,10 +1600,9 @@ public:
             memcpy(nodes[p].versions[0].op_id, gen_id, OP_ID_LEN);
             memcpy(nodes[p].versions[0].x25519_pk, xpk, 32);
             nodes[p].versions[0].author_leaf = 0;
-            nodes[p].versions[0].covered_mask = subtree_leaf_mask(p);
+            nodes[p].versions[0].covered_mask = cov;
 
-            // Rootless + Self-Path Zero-EK: omit root ek; store 32-B hash only on own direct path!
-            if (m == MODE_PQ_HYBRID && p != rnode) {
+            if (mode_is_pq(m) && p != rnode) {
                 bool ok_ek = derive_mlkem_ek_from_seed(p_seed, tmp_ek) &&
                              (is_on_self_path(p)
                                   ? nodes[p].versions[0].set_self_path_ek_hash(tmp_ek)
@@ -1406,7 +1616,7 @@ public:
 
             if (p == rnode) {
                 memcpy(root_secret, p_seed, 32);
-            } else {
+            } else if (!is_joining_outside) {
                 for (size_t lvl = 0; lvl + 1 < d; ++lvl) {
                     if (my_dp[lvl] == p) {
                         level_secrets[lvl + 1].push_secret(static_cast<uint8_t>(p), gen_id, p_seed, true);
@@ -1418,12 +1628,15 @@ public:
         }
         delete[] tmp_ek;
 
-        uint8_t data_key[32], salt[3];
-        derive_root_traffic_key(gid, gen_id, root_secret, data_key, salt);
+        if (!is_joining_outside) {
+            uint8_t data_key[32], salt[3];
+            derive_root_traffic_key(gid, gen_id, root_secret, data_key, salt);
+            install_traffic_key(gen_id, 0, data_key, salt, true);
+            wipe(data_key, sizeof(data_key));
+            derive_reunion_key_from_root(gid, gen_id, root_secret, reunion_auth_key);
+            has_reunion_key = true;
+        }
         wipe(root_secret, sizeof(root_secret));
-
-        install_traffic_key(gen_id, 0, data_key, salt, true);
-        wipe(data_key, sizeof(data_key));
 
         uint8_t empty_p[1][OP_ID_LEN] = {};
         insert_dag_and_update_heads(gen_id, empty_p, 0, 0, 0, nullptr, 0);
@@ -1458,10 +1671,52 @@ public:
     }
 
     // ------------------------------------------------------------------------
-    // CREATE BEEKEM CAUSAL OP (UPDATE / PARTITION SPLIT / REVOKE / MERGE)
+    // CREATE BEEKEM CAUSAL OP (UPDATE / PARTITION SPLIT / REVOKE / MERGE / JOIN)
     // ------------------------------------------------------------------------
+    struct JoinPayloadRef {
+        uint8_t        join_leaf  = 0;
+        const uint8_t* ed25519_pk = nullptr;
+        const uint8_t* x25519_pk  = nullptr;
+        const uint8_t* mlkem_ek   = nullptr;
+        const uint8_t* mldsa_pk   = nullptr;
+    };
+
     size_t create_update(
         uint16_t absent_mask, uint16_t add_revoked_mask,
+        const uint8_t rand_leaf_seed[32],
+        uint8_t* out_wire, size_t max_wire,
+        uint8_t out_op_id[OP_ID_LEN] = nullptr
+    ) {
+        return create_op_internal(absent_mask, add_revoked_mask, nullptr, rand_leaf_seed, out_wire, max_wire, out_op_id);
+    }
+
+    size_t create_join_op(
+        uint8_t join_leaf,
+        const uint8_t join_ed25519_pk[32],
+        const uint8_t join_x25519_pk[32],
+        const uint8_t* join_mlkem_ek,
+        const uint8_t* join_mldsa_pk,
+        uint16_t absent_mask,
+        const uint8_t rand_leaf_seed[32],
+        uint8_t* out_wire, size_t max_wire,
+        uint8_t out_op_id[OP_ID_LEN] = nullptr
+    ) {
+        if (!initialized || !in_group || join_leaf >= num_leaves) return 0;
+        if ((revoked_mask & (1u << join_leaf)) != 0 || (joined_mask & (1u << join_leaf)) != 0) return 0;
+        if (mode_is_pq(mode) && (!join_mlkem_ek || !is_valid_mlkem_ek(join_mlkem_ek))) return 0;
+        if (mode_is_dual_tier(mode) && !is_valid_mldsa_pk(join_mldsa_pk)) return 0;
+        JoinPayloadRef jp;
+        jp.join_leaf = join_leaf;
+        jp.ed25519_pk = join_ed25519_pk;
+        jp.x25519_pk = join_x25519_pk;
+        jp.mlkem_ek = mode_is_pq(mode) ? join_mlkem_ek : nullptr;
+        jp.mldsa_pk = mode_is_dual_tier(mode) ? join_mldsa_pk : nullptr;
+        return create_op_internal(absent_mask, 0, &jp, rand_leaf_seed, out_wire, max_wire, out_op_id);
+    }
+
+    size_t create_op_internal(
+        uint16_t absent_mask, uint16_t add_revoked_mask,
+        const JoinPayloadRef* join_payload,
         const uint8_t rand_leaf_seed[32],
         uint8_t* out_wire, size_t max_wire,
         uint8_t out_op_id[OP_ID_LEN] = nullptr
@@ -1470,15 +1725,49 @@ public:
         uint32_t t0 = now_us();
 
         uint16_t all_m = all_leaves_mask(num_leaves);
+        uint16_t new_joined = joined_mask;
+        if (join_payload) new_joined |= static_cast<uint16_t>(1u << join_payload->join_leaf);
+        new_joined &= all_m;
         uint16_t new_rev = (revoked_mask | add_revoked_mask) & all_m;
-        uint16_t eff_abs = absent_mask & all_m & static_cast<uint16_t>(~new_rev);
+        uint16_t eligible = new_joined & static_cast<uint16_t>(~new_rev);
+        uint16_t eff_abs = absent_mask & eligible;
         if (((new_rev | eff_abs) & (1u << leaf_idx)) != 0 || num_heads == 0) return 0;
-        uint16_t target_mask = all_m & static_cast<uint16_t>(~(new_rev | eff_abs));
+        uint16_t target_mask = eligible & static_cast<uint16_t>(~eff_abs);
+        uint16_t wire_absent_mask = static_cast<uint16_t>((eff_abs | (all_m & static_cast<uint16_t>(~new_joined))) & static_cast<uint16_t>(~new_rev));
 
+        bool is_merge = (num_heads > 1 || total_conflict_versions() > 0);
+        bool is_join = (join_payload != nullptr);
         uint8_t op_flags = 0;
         if (eff_abs != 0) op_flags |= OP_FLAG_SPLIT;
-        if (num_heads > 1 || total_conflict_versions() > 0) op_flags |= OP_FLAG_MERGE;
+        if (is_merge) op_flags |= OP_FLAG_MERGE;
         if (add_revoked_mask != 0) op_flags |= OP_FLAG_REVOKE;
+        if (is_join) op_flags |= OP_FLAG_JOIN;
+
+        // Risk-Adaptive Dual-Tier Hybrid Auth Escalation Policy
+        bool use_tier2_mldsa = mode_is_dual_tier(mode) &&
+            (add_revoked_mask != 0 || is_join || (is_merge && reunion_dirty) || !has_reunion_key);
+        if (mode_is_dual_tier(mode)) {
+            op_flags |= use_tier2_mldsa ? OP_FLAG_AUTH_MLDSA : OP_FLAG_AUTH_PQ_HMAC;
+        }
+
+        // If admitting a new UAV mid-flight, stage its leaf public keys BEFORE copath resolution!
+        if (join_payload) {
+            size_t jleaf = join_payload->join_leaf;
+            size_t jnode = leaf_to_node(jleaf);
+            memcpy(leaf_ed_pks[jleaf], join_payload->ed25519_pk, 32);
+            if (mode_is_dual_tier(mode)) {
+                if (!set_leaf_mldsa_pk_owned(jleaf, join_payload->mldsa_pk)) return 0;
+            }
+            nodes[jnode].clear_all();
+            nodes[jnode].num_versions = 1;
+            compute_join_leaf_init_op_id(group_id, join_payload->join_leaf, nodes[jnode].versions[0].op_id);
+            memcpy(nodes[jnode].versions[0].x25519_pk, join_payload->x25519_pk, 32);
+            nodes[jnode].versions[0].author_leaf = join_payload->join_leaf;
+            nodes[jnode].versions[0].covered_mask = static_cast<uint16_t>(1u << jleaf);
+            if (mode_is_pq(mode)) {
+                if (!nodes[jnode].versions[0].set_owned_mlkem_ek(join_payload->mlkem_ek)) return 0;
+            }
+        }
 
         // Heap-allocated transient workspace so FreeRTOS loopTask stack stays < 450 B!
         struct CreateScratch {
@@ -1518,7 +1807,7 @@ public:
         uint8_t xsk_u[32], new_leaf_xpk[32];
         derive_x25519_from_seed(rand_leaf_seed, xsk_u, new_leaf_xpk);
         wipe(xsk_u, sizeof(xsk_u));
-        if (mode == MODE_PQ_HYBRID) {
+        if (mode_is_pq(mode)) {
             if (!derive_mlkem_ek_from_seed(rand_leaf_seed, sc->pk_mlkem_eks[0])) return 0;
         }
 
@@ -1533,14 +1822,14 @@ public:
         size_t n_pks = 0;
         sc->pk_nodes[n_pks] = static_cast<uint8_t>(my_ln);
         memcpy(sc->pk_vals[n_pks], new_leaf_xpk, 32);
-        pk_ek_ptrs[n_pks] = (mode == MODE_PQ_HYBRID) ? sc->pk_mlkem_eks[0] : nullptr;
+        pk_ek_ptrs[n_pks] = mode_is_pq(mode) ? sc->pk_mlkem_eks[0] : nullptr;
         n_pks++;
         for (size_t i = 0; i < d; ++i) {
             hkdf_expand_32(sc->path_secrets[i], reinterpret_cast<const uint8_t*>("BEEKEM-NODE"), 11, sc->internal_seeds[i]);
             derive_x25519_from_seed(sc->internal_seeds[i], xsk_u, sc->pk_vals[n_pks]);
             wipe(xsk_u, sizeof(xsk_u));
             sc->pk_nodes[n_pks] = static_cast<uint8_t>(dpath[i]);
-            if (mode == MODE_PQ_HYBRID && dpath[i] != rnode) {
+            if (mode_is_pq(mode) && dpath[i] != rnode) {
                 if (!derive_mlkem_ek_from_seed(sc->internal_seeds[i], sc->pk_mlkem_eks[n_pks])) return 0;
                 pk_ek_ptrs[n_pks] = sc->pk_mlkem_eks[n_pks];
             } else {
@@ -1565,7 +1854,7 @@ public:
             resolve_node(cpath[i], target_mask, rt, &rcnt, MAX_LEAVES);
             for (size_t j = 0; j < rcnt && n_cts < MAX_LEAVES; ++j) {
                 const uint8_t* full_ek = rt[j].ver->full_mlkem_ek();
-                if (mode == MODE_PQ_HYBRID && full_ek == nullptr) return 0;
+                if (mode_is_pq(mode) && full_ek == nullptr) return 0;
                 pct[n_cts].target_node = rt[j].node_idx;
                 pct[n_cts].path_level = static_cast<uint8_t>(i);
                 memcpy(pct[n_cts].target_op_prefix, rt[j].ver->op_id, KEY_ID_LEN);
@@ -1576,14 +1865,23 @@ public:
         }
 
         size_t eph_bytes = (n_cts > 0) ? 32u : 0u;
-        size_t pks_bytes = (mode == MODE_PQ_HYBRID)
+        size_t pks_bytes = mode_is_pq(mode)
                                ? ((n_pks - 1) * PQ_HYBRID_PK_NONROOT + PQ_HYBRID_PK_ROOT)
                                : (n_pks * CLASSICAL_PK_LEN);
-        size_t cts_bytes = (mode == MODE_PQ_HYBRID)
+        size_t cts_bytes = mode_is_pq(mode)
                                ? (n_cts * PQ_HYBRID_CT_LEN)
                                : (n_cts * CLASSICAL_CT_LEN);
-        size_t body_len = 20 + n_parents * OP_ID_LEN + pks_bytes + eph_bytes + cts_bytes;
-        if (body_len + 64 > max_wire) return 0;
+        size_t join_bytes = 0;
+        if (is_join) {
+            join_bytes = mode_is_dual_tier(mode) ? JOIN_PAYLOAD_PQ_DUAL_LEN
+                         : (mode_is_pq(mode) ? JOIN_PAYLOAD_PQ_HYBRID_LEN : JOIN_PAYLOAD_CLASSICAL_LEN);
+        }
+        size_t extra_auth_bytes = 0;
+        if ((op_flags & OP_FLAG_AUTH_PQ_HMAC) != 0) extra_auth_bytes = PQ_HMAC_LEN;
+        else if ((op_flags & OP_FLAG_AUTH_MLDSA) != 0) extra_auth_bytes = MlDsa44::SIG_BYTES;
+
+        size_t body_len = 20 + n_parents * OP_ID_LEN + pks_bytes + eph_bytes + cts_bytes + join_bytes;
+        if (body_len + 64 + extra_auth_bytes > max_wire) return 0;
 
         // 4. Serialize BKO1 body
         memcpy(out_wire, "BKO1", 4);
@@ -1592,7 +1890,7 @@ public:
         out_wire[7] = op_flags;
         out_wire[8] = static_cast<uint8_t>(leaf_idx);
         put_u32_be(out_wire + 9, new_lamport);
-        put_u16_be(out_wire + 13, eff_abs);
+        put_u16_be(out_wire + 13, wire_absent_mask);
         put_u16_be(out_wire + 15, new_rev);
         out_wire[17] = n_parents;
         out_wire[18] = static_cast<uint8_t>(n_pks);
@@ -1632,7 +1930,7 @@ public:
                 out_wire[pos++] = pct[i].path_level;
                 memcpy(out_wire + pos, pct[i].target_op_prefix, KEY_ID_LEN);
                 pos += KEY_ID_LEN;
-                if (mode == MODE_PQ_HYBRID) {
+                if (mode_is_pq(mode)) {
                     uint8_t mlkem_m[32];
                     for (int w = 0; w < 8; ++w) {
                         uint32_t r = Esp32WhiteBoxVault::hw_trng_u32();
@@ -1659,18 +1957,41 @@ public:
             }
             wipe(op_eph_sk, sizeof(op_eph_sk));
         }
+        if (join_payload) {
+            out_wire[pos++] = join_payload->join_leaf;
+            memcpy(out_wire + pos, join_payload->ed25519_pk, 32); pos += 32;
+            memcpy(out_wire + pos, join_payload->x25519_pk, 32);  pos += 32;
+            if (mode_is_pq(mode)) {
+                memcpy(out_wire + pos, join_payload->mlkem_ek, MlKem512::EK_BYTES);
+                pos += MlKem512::EK_BYTES;
+            }
+            if (mode_is_dual_tier(mode)) {
+                memcpy(out_wire + pos, join_payload->mldsa_pk, MlDsa44::PK_BYTES);
+                pos += MlDsa44::PK_BYTES;
+            }
+        }
 
         uint8_t op_id[OP_ID_LEN];
         compute_op_id(out_wire, body_len, op_id);
 
-        // Sign with vaulted Ed25519 seed (Arena 4)
+        // Sign with vaulted Ed25519 seed (Arena 4) + Risk-Adaptive Tier-1 PQ-HMAC or Tier-2 ML-DSA-44 (Arena 9)
         uint8_t ed_seed[32], sig_dig[32];
         if (!ed25519_vault.extract_and_remask(ed_seed)) return 0;
         sha256_two(reinterpret_cast<const uint8_t*>("BEEKEM-SIGN-V1"), 14, out_wire, body_len, sig_dig);
         Ed25519::sign(out_wire + body_len, ed_seed, leaf_ed_pks[leaf_idx], sig_dig, 32);
         wipe(ed_seed, sizeof(ed_seed));
 
-        size_t total_len = body_len + 64;
+        if ((op_flags & OP_FLAG_AUTH_PQ_HMAC) != 0) {
+            compute_pq_hmac(reunion_auth_key, out_wire, body_len, out_wire + body_len + 64);
+        } else if ((op_flags & OP_FLAG_AUTH_MLDSA) != 0) {
+            uint8_t dsa_xi[MlDsa44::SEED_BYTES];
+            if (!pq_reserved_vault.extract_and_remask(dsa_xi)) return 0;
+            bool dsa_ok = sign_mldsa_from_seed(dsa_xi, sig_dig, 32, out_wire + body_len + 64);
+            wipe(dsa_xi, sizeof(dsa_xi));
+            if (!dsa_ok) return 0;
+        }
+
+        size_t total_len = body_len + 64 + extra_auth_bytes;
 
         // 5. Commit locally to public tree, DAG, vaulted direct path, and traffic key ring
         const uint8_t* pk_x_ptrs[MAX_DEPTH + 1];
@@ -1679,8 +2000,9 @@ public:
         uint64_t anc_mask = causal_ancestors_of_parents(parents_copy, n_parents);
         apply_public_state_update(
             op_id, static_cast<uint8_t>(leaf_idx), new_lamport,
-            eff_abs, new_rev, parents_copy, n_parents,
-            sc->pk_nodes, pk_x_ptrs, pk_ek_ptrs, n_pks, anc_mask, out_wire, total_len
+            wire_absent_mask, new_rev, parents_copy, n_parents,
+            sc->pk_nodes, pk_x_ptrs, pk_ek_ptrs, n_pks, join_payload,
+            anc_mask, out_wire, total_len
         );
 
         bool strict_prune = (add_revoked_mask != 0) || (eff_abs != 0);
@@ -1694,23 +2016,33 @@ public:
         install_traffic_key(op_id, new_lamport, data_key, salt, strict_prune);
         wipe(data_key, sizeof(data_key));
 
+        if (mode_is_dual_tier(mode)) {
+            if (add_revoked_mask != 0 && eff_abs != 0) {
+                has_reunion_key = false;
+                wipe(reunion_auth_key, sizeof(reunion_auth_key));
+                reunion_dirty = true;
+            } else if (is_join && eff_abs != 0) {
+                reunion_dirty = true;
+            } else if (use_tier2_mldsa && eff_abs == 0 && !root_is_conflicted()) {
+                derive_reunion_key_from_root(group_id, op_id, sc->root_secret, reunion_auth_key);
+                has_reunion_key = true;
+                reunion_dirty = false;
+            }
+        }
+
         if (out_op_id) memcpy(out_op_id, op_id, OP_ID_LEN);
         last_create_op_us = now_us() - t0;
         return total_len;
     }
 
     // ------------------------------------------------------------------------
-    // PROCESS INCOMING BKO1 CAUSAL OP (WITH OUT-OF-ORDER BUFFERING)
+    // PROCESS INCOMING BKO1 CAUSAL OP (WITH DUAL-TIER AUTH & OUT-OF-ORDER BUFFERING)
     // ------------------------------------------------------------------------
-    ApplyStatus process_op(const uint8_t* wire, size_t len, uint8_t out_op_id[OP_ID_LEN] = nullptr) {
-        if (!initialized || len < 20 + 64 || memcmp(wire, "BKO1", 4) != 0) return APPLY_ERR;
-        uint32_t t0 = now_us();
-        last_op_verify_us = 0;
-        last_op_kem_us = 0;
-        last_missing_count = 0;
-
+    bool compute_bko1_body_len(const uint8_t* wire, size_t len, size_t* out_body_len, size_t* out_extra_auth) const {
+        if (len < 20 + 64 || memcmp(wire, "BKO1", 4) != 0) return false;
         uint16_t gid = get_u16_be(wire + 4);
         uint8_t  m   = wire[6];
+        uint8_t  op_flags = wire[7];
         uint8_t  author = wire[8];
         uint8_t  n_parents = wire[17];
         uint8_t  n_pks     = wire[18];
@@ -1718,17 +2050,83 @@ public:
 
         if (gid != group_id || m != static_cast<uint8_t>(mode) || author >= num_leaves ||
             n_parents == 0 || n_parents > MAX_PARENTS || n_pks < 2 || n_pks > MAX_DEPTH + 1 || n_cts > MAX_LEAVES) {
-            return APPLY_ERR;
+            return false;
         }
+        bool has_join  = (op_flags & OP_FLAG_JOIN) != 0;
+        bool has_hmac  = (op_flags & OP_FLAG_AUTH_PQ_HMAC) != 0;
+        bool has_mldsa = (op_flags & OP_FLAG_AUTH_MLDSA) != 0;
+        if (has_hmac && has_mldsa) return false;
+        if (!mode_is_dual_tier(mode) && (has_hmac || has_mldsa)) return false;
+
         size_t eph_bytes = (n_cts > 0) ? 32u : 0u;
-        size_t pks_bytes = (mode == MODE_PQ_HYBRID)
+        size_t pks_bytes = mode_is_pq(mode)
                                ? (static_cast<size_t>(n_pks - 1) * PQ_HYBRID_PK_NONROOT + PQ_HYBRID_PK_ROOT)
                                : (static_cast<size_t>(n_pks) * CLASSICAL_PK_LEN);
-        size_t cts_bytes = (mode == MODE_PQ_HYBRID)
+        size_t cts_bytes = mode_is_pq(mode)
                                ? (static_cast<size_t>(n_cts) * PQ_HYBRID_CT_LEN)
                                : (static_cast<size_t>(n_cts) * CLASSICAL_CT_LEN);
-        size_t body_len = 20 + n_parents * OP_ID_LEN + pks_bytes + eph_bytes + cts_bytes;
-        if (len != body_len + 64) return APPLY_ERR;
+        size_t join_bytes = 0;
+        if (has_join) {
+            join_bytes = mode_is_dual_tier(mode) ? JOIN_PAYLOAD_PQ_DUAL_LEN
+                         : (mode_is_pq(mode) ? JOIN_PAYLOAD_PQ_HYBRID_LEN : JOIN_PAYLOAD_CLASSICAL_LEN);
+        }
+        size_t extra_auth = has_hmac ? PQ_HMAC_LEN : (has_mldsa ? MlDsa44::SIG_BYTES : 0u);
+        size_t body_len = 20 + n_parents * OP_ID_LEN + pks_bytes + eph_bytes + cts_bytes + join_bytes;
+        if (len != body_len + 64 + extra_auth) return false;
+        *out_body_len = body_len;
+        *out_extra_auth = extra_auth;
+        return true;
+    }
+
+    bool verify_op_auth(const uint8_t* wire, size_t body_len, bool check_pq_hmac) {
+        uint8_t  op_flags = wire[7];
+        uint8_t  author   = wire[8];
+        uint16_t rev_mask = get_u16_be(wire + 15);
+
+        uint32_t tv = now_us();
+        uint8_t sig_dig[32];
+        sha256_two(reinterpret_cast<const uint8_t*>("BEEKEM-SIGN-V1"), 14, wire, body_len, sig_dig);
+        bool ok = Ed25519::verify(wire + body_len, leaf_ed_pks[author], sig_dig, 32);
+
+        if (ok && mode_is_dual_tier(mode)) {
+            bool has_hmac  = (op_flags & OP_FLAG_AUTH_PQ_HMAC) != 0;
+            bool has_mldsa = (op_flags & OP_FLAG_AUTH_MLDSA) != 0;
+            bool adds_new_revoke = (rev_mask & static_cast<uint16_t>(~revoked_mask)) != 0;
+            uint8_t n_parents = wire[17];
+            bool is_structural_merge = ((op_flags & OP_FLAG_MERGE) != 0) ||
+                                       (n_parents > 1) || root_is_conflicted();
+            bool is_high_stakes = ((op_flags & (OP_FLAG_REVOKE | OP_FLAG_JOIN)) != 0) ||
+                                  adds_new_revoke ||
+                                  (is_structural_merge && reunion_dirty);
+            if (is_high_stakes && !has_mldsa) {
+                ok = false;
+            } else if (!has_hmac && !has_mldsa) {
+                ok = false;
+            } else if (has_mldsa) {
+                const uint8_t* dpk = leaf_mldsa_pks[author];
+                ok = (dpk != nullptr) && MlDsa44::verify(dpk, sig_dig, 32, wire + body_len + 64);
+            } else if (has_hmac && check_pq_hmac && has_reunion_key) {
+                uint8_t expected[PQ_HMAC_LEN];
+                compute_pq_hmac(reunion_auth_key, wire, body_len, expected);
+                ok = ct_equal_32(wire + body_len + 64, expected);
+                wipe(expected, sizeof(expected));
+            }
+        }
+        last_op_verify_us = now_us() - tv;
+        return ok;
+    }
+
+    ApplyStatus process_op(const uint8_t* wire, size_t len, uint8_t out_op_id[OP_ID_LEN] = nullptr) {
+        if (!initialized) return APPLY_ERR;
+        uint32_t t0 = now_us();
+        last_op_verify_us = 0;
+        last_op_kem_us = 0;
+        last_missing_count = 0;
+
+        size_t body_len = 0, extra_auth = 0;
+        if (!compute_bko1_body_len(wire, len, &body_len, &extra_auth)) return APPLY_ERR;
+        uint8_t author = wire[8];
+        uint8_t n_parents = wire[17];
 
         uint8_t op_id[OP_ID_LEN];
         compute_op_id(wire, body_len, op_id);
@@ -1737,14 +2135,11 @@ public:
             last_op_total_us = now_us() - t0;
             return APPLY_DUPLICATE;
         }
-
-        // Verify author's Ed25519 signature
-        uint32_t tv = now_us();
-        uint8_t sig_dig[32];
-        sha256_two(reinterpret_cast<const uint8_t*>("BEEKEM-SIGN-V1"), 14, wire, body_len, sig_dig);
-        bool sig_ok = Ed25519::verify(wire + body_len, leaf_ed_pks[author], sig_dig, 32);
-        last_op_verify_us = now_us() - tv;
-        if (!sig_ok) return APPLY_ERR;
+        // Strict Revoked-Author DAG Quarantine
+        if ((revoked_mask & (1u << author)) != 0) {
+            last_op_total_us = now_us() - t0;
+            return APPLY_ERR;
+        }
 
         // Check causal parents
         uint8_t parents[MAX_PARENTS][OP_ID_LEN];
@@ -1755,10 +2150,16 @@ public:
             }
         }
         if (last_missing_count > 0) {
+            if ((joined_mask & (1u << author)) != 0) {
+                if (!verify_op_auth(wire, body_len, false)) return APPLY_ERR;
+            }
             buffer_pending_op(op_id, wire, len);
             last_op_total_us = now_us() - t0;
             return APPLY_MISSING_PARENTS;
         }
+
+        if ((joined_mask & (1u << author)) == 0) return APPLY_ERR;
+        if (!verify_op_auth(wire, body_len, true)) return APPLY_ERR;
 
         ApplyStatus st = apply_verified_ready_op(op_id, wire, body_len, len);
         drain_pending_ops();
@@ -1803,8 +2204,8 @@ public:
         uint16_t gid = get_u16_be(wire + 4);
         uint8_t sender = wire[6];
         uint8_t n_h = wire[7];
-        if (gid != group_id || sender >= num_leaves || n_h == 0 || n_h > MAX_PARENTS ||
-            len != 16 + n_h * OP_ID_LEN + 64) {
+        if (gid != group_id || sender >= num_leaves || ((revoked_mask & (1u << sender)) != 0) ||
+            n_h == 0 || n_h > MAX_PARENTS || len != 16 + n_h * OP_ID_LEN + 64) {
             return false;
         }
         size_t body_len = len - 64;
@@ -1838,6 +2239,8 @@ public:
 
     void wipe_group_state() {
         in_group = false;
+        has_reunion_key = false;
+        wipe(reunion_auth_key, sizeof(reunion_auth_key));
         for (size_t i = 0; i < MAX_ACTIVE_KEYS; ++i) key_ring[i].wipe_slot();
         for (size_t i = 0; i < MAX_DEPTH; ++i) level_secrets[i].clear();
     }
@@ -2045,16 +2448,42 @@ private:
         const uint8_t parents[][OP_ID_LEN], uint8_t n_parents,
         const uint8_t* pk_nodes, const uint8_t* const* pk_x_ptrs,
         const uint8_t* const* pk_ek_ptrs, size_t n_pks,
+        const JoinPayloadRef* join_payload,
         uint64_t anc_mask, const uint8_t* raw, size_t raw_len
     ) {
         uint16_t all_m = all_leaves_mask(num_leaves);
+        if (join_payload && join_payload->join_leaf < num_leaves &&
+            (revoked_mask & (1u << join_payload->join_leaf)) == 0) {
+            size_t jleaf = join_payload->join_leaf;
+            size_t jnode = leaf_to_node(jleaf);
+            joined_mask |= static_cast<uint16_t>(1u << jleaf);
+            memcpy(leaf_ed_pks[jleaf], join_payload->ed25519_pk, 32);
+            if (mode_is_dual_tier(mode) && join_payload->mldsa_pk != nullptr) {
+                set_leaf_mldsa_pk_owned(jleaf, join_payload->mldsa_pk);
+            }
+            if (nodes[jnode].num_versions == 0) {
+                nodes[jnode].num_versions = 1;
+                compute_join_leaf_init_op_id(group_id, join_payload->join_leaf, nodes[jnode].versions[0].op_id);
+                memcpy(nodes[jnode].versions[0].x25519_pk, join_payload->x25519_pk, 32);
+                nodes[jnode].versions[0].author_leaf = join_payload->join_leaf;
+                nodes[jnode].versions[0].covered_mask = static_cast<uint16_t>(1u << jleaf);
+                if (mode_is_pq(mode) && join_payload->mlkem_ek != nullptr) {
+                    if (is_on_self_path(jnode)) {
+                        nodes[jnode].versions[0].set_self_path_ek_hash(join_payload->mlkem_ek);
+                    } else {
+                        nodes[jnode].versions[0].set_owned_mlkem_ek(join_payload->mlkem_ek);
+                    }
+                }
+            }
+        }
         revoked_mask |= (op_revoked_mask & all_m);
         if (op_lamport > lamport) lamport = op_lamport;
 
         for (size_t r = 0; r < num_leaves; ++r) {
             if ((revoked_mask & (1u << r)) != 0) nodes[leaf_to_node(r)].clear_all();
         }
-        uint16_t target_mask = all_m & static_cast<uint16_t>(~(revoked_mask | absent_mask));
+        // Order-independent op target mask (CRDT commutative across concurrent joins!)
+        uint16_t target_mask = all_m & static_cast<uint16_t>(~(op_revoked_mask | absent_mask));
 
         size_t nn = node_count(num_leaves);
         for (size_t i = 0; i < n_pks; ++i) {
@@ -2141,7 +2570,7 @@ private:
             pk_nodes[i] = wire[pos++];
             pk_x_ptrs[i] = wire + pos;
             pos += 32;
-            if (mode == MODE_PQ_HYBRID && static_cast<size_t>(i + 1) < static_cast<size_t>(n_pks)) {
+            if (mode_is_pq(mode) && static_cast<size_t>(i + 1) < static_cast<size_t>(n_pks)) {
                 if (!is_valid_mlkem_ek(wire + pos)) return APPLY_ERR;
                 pk_ek_ptrs[i] = wire + pos;
                 pos += MlKem512::EK_BYTES;
@@ -2161,11 +2590,39 @@ private:
             pos += 32;
         }
         const uint8_t* ct_base = wire + pos;
-        size_t ct_entry_len = (mode == MODE_PQ_HYBRID) ? PQ_HYBRID_CT_LEN : CLASSICAL_CT_LEN;
+        size_t ct_entry_len = mode_is_pq(mode) ? PQ_HYBRID_CT_LEN : CLASSICAL_CT_LEN;
+        pos += static_cast<size_t>(n_cts) * ct_entry_len;
+
+        JoinPayloadRef join_ref;
+        const JoinPayloadRef* join_ptr = nullptr;
+        if ((op_flags & OP_FLAG_JOIN) != 0) {
+            join_ref.join_leaf = wire[pos++];
+            join_ref.ed25519_pk = wire + pos; pos += 32;
+            join_ref.x25519_pk  = wire + pos; pos += 32;
+            if (mode_is_pq(mode)) {
+                join_ref.mlkem_ek = wire + pos;
+                if (!is_valid_mlkem_ek(join_ref.mlkem_ek)) return APPLY_ERR;
+                pos += MlKem512::EK_BYTES;
+            }
+            if (mode_is_dual_tier(mode)) {
+                join_ref.mldsa_pk = wire + pos;
+                if (!is_valid_mldsa_pk(join_ref.mldsa_pk)) return APPLY_ERR;
+                pos += MlDsa44::PK_BYTES;
+            }
+            if (join_ref.join_leaf >= num_leaves ||
+                (revoked_mask & (1u << join_ref.join_leaf)) != 0 ||
+                (joined_mask & (1u << join_ref.join_leaf)) != 0) {
+                return APPLY_ERR;
+            }
+            join_ptr = &join_ref;
+        }
 
         uint64_t anc_mask = causal_ancestors_of_parents(parents, n_parents);
+        uint16_t prev_rev = revoked_mask;
         uint16_t eff_rev = revoked_mask | (rev_mask & all_leaves_mask(num_leaves));
         bool revoked_self = ((eff_rev & (1u << leaf_idx)) != 0);
+        bool joined_self = (join_ptr != nullptr && join_ptr->join_leaf == leaf_idx);
+        bool membership_changed = (eff_rev != prev_rev) || (join_ptr != nullptr);
 
         bool decrypted_root = false;
         uint8_t derived_root[32] = {};
@@ -2195,7 +2652,7 @@ private:
 
                 uint8_t cur_psec[32];
                 bool uok = false;
-                if (mode == MODE_PQ_HYBRID) {
+                if (mode_is_pq(mode)) {
                     const uint8_t* mlkem_ct = c + 6;
                     const uint8_t* masked   = c + 6 + MlKem512::CT_BYTES;
                     uok = unseal_hybrid_secret(group_id, tnode, op_pref, my_seed, op_eph_pk, mlkem_ct, masked, cur_psec);
@@ -2209,10 +2666,10 @@ private:
                     return APPLY_ERR;
                 }
 
-                uint8_t* calc_ek = (mode == MODE_PQ_HYBRID)
+                uint8_t* calc_ek = mode_is_pq(mode)
                                        ? new (std::nothrow) uint8_t[MlKem512::EK_BYTES]
                                        : nullptr;
-                if (mode == MODE_PQ_HYBRID && !calc_ek) {
+                if (mode_is_pq(mode) && !calc_ek) {
                     wipe(cur_psec, sizeof(cur_psec));
                     return APPLY_ERR;
                 }
@@ -2225,7 +2682,7 @@ private:
                     wipe(xsk_u, sizeof(xsk_u));
 
                     bool pk_match = (memcmp(pk_x_ptrs[lvl + 1], calc_xpk, 32) == 0);
-                    if (pk_match && mode == MODE_PQ_HYBRID && p_node != rnode) {
+                    if (pk_match && mode_is_pq(mode) && p_node != rnode) {
                         pk_match = (pk_ek_ptrs[lvl + 1] != nullptr) &&
                                    derive_mlkem_ek_from_seed(nseed, calc_ek) &&
                                    (memcmp(pk_ek_ptrs[lvl + 1], calc_ek, MlKem512::EK_BYTES) == 0);
@@ -2264,9 +2721,17 @@ private:
             last_op_kem_us = now_us() - tk;
         }
 
+        // Anti-ghosting check: reject ops that claim we are active yet omit a decodable ciphertext!
+        if (!revoked_self && (in_group || joined_self) &&
+            ((abs_mask & (1u << leaf_idx)) == 0) && author != leaf_idx && !decrypted_root) {
+            wipe(derived_root, sizeof(derived_root));
+            wipe(new_anc_seed, sizeof(new_anc_seed));
+            return APPLY_ERR;
+        }
+
         apply_public_state_update(
             op_id, author, op_lamp, abs_mask, rev_mask,
-            parents, n_parents, pk_nodes, pk_x_ptrs, pk_ek_ptrs, n_pks,
+            parents, n_parents, pk_nodes, pk_x_ptrs, pk_ek_ptrs, n_pks, join_ptr,
             anc_mask, wire, full_len
         );
 
@@ -2278,14 +2743,36 @@ private:
         }
 
         if (decrypted_root) {
-            bool strict_prune = (op_flags & (OP_FLAG_REVOKE | OP_FLAG_SPLIT)) != 0;
+            if (joined_self) in_group = true;
+            bool newly_revoked = (eff_rev != prev_rev);
+            uint16_t active_absent = abs_mask & joined_mask & static_cast<uint16_t>(~revoked_mask);
+            bool strict_prune = newly_revoked || (active_absent != 0);
             for (size_t i = 0; i < new_anc_cnt; ++i) {
                 level_secrets[new_anc_lvl[i]].push_secret(new_anc_node[i], op_id, new_anc_seed[i], strict_prune);
             }
             uint8_t data_key[32], salt[3];
             derive_root_traffic_key(group_id, op_id, derived_root, data_key, salt);
+            if (mode_is_dual_tier(mode)) {
+                if (newly_revoked && (active_absent != 0 || root_is_conflicted())) {
+                    has_reunion_key = false;
+                    wipe(reunion_auth_key, sizeof(reunion_auth_key));
+                    reunion_dirty = true;
+                } else if (membership_changed && active_absent != 0) {
+                    reunion_dirty = true;
+                } else if ((op_flags & OP_FLAG_AUTH_MLDSA) != 0 && active_absent == 0 && !root_is_conflicted()) {
+                    derive_reunion_key_from_root(group_id, op_id, derived_root, reunion_auth_key);
+                    has_reunion_key = true;
+                    reunion_dirty = false;
+                }
+            }
             install_traffic_key(op_id, op_lamp, data_key, salt, strict_prune);
             wipe(data_key, sizeof(data_key));
+        } else if (mode_is_dual_tier(mode) && membership_changed) {
+            if (eff_rev != prev_rev) {
+                has_reunion_key = false;
+                wipe(reunion_auth_key, sizeof(reunion_auth_key));
+            }
+            reunion_dirty = true;
         }
         wipe(derived_root, sizeof(derived_root));
         wipe(new_anc_seed, sizeof(new_anc_seed));
@@ -2334,9 +2821,17 @@ private:
                     pending[i].data = nullptr;
                     pending[i].valid = false;
                     pending[i].len = 0;
-                    apply_verified_ready_op(oid, raw_copy, raw_len - 64, raw_len);
+                    size_t blen = 0, ex = 0;
+                    if (compute_bko1_body_len(raw_copy, raw_len, &blen, &ex)) {
+                        uint8_t auth = raw_copy[8];
+                        if ((revoked_mask & (1u << auth)) == 0 &&
+                            (joined_mask & (1u << auth)) != 0 &&
+                            verify_op_auth(raw_copy, blen, true)) {
+                            apply_verified_ready_op(oid, raw_copy, blen, raw_len);
+                            progressed = true;
+                        }
+                    }
                     delete[] raw_copy;
-                    progressed = true;
                 }
             }
         }
