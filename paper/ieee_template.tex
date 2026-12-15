@@ -1,7 +1,6 @@
-% Clean IEEEtran Two-Column LaTeX Manuscript
-% Compiles directly in VS Code (LaTeX Workshop / TeX Live) and Overleaf
-\documentclass[conference]{IEEEtran}
-\IEEEoverridecommandlockouts
+% IEEEtran Two-Column Journal Manuscript (Ready for IEEE Transactions / IoT Journal Submission)
+% Compiles directly in Overleaf and TeX Live (pdflatex + bibtex)
+\documentclass[journal]{IEEEtran}
 
 \usepackage[T1]{fontenc}
 \usepackage[utf8]{inputenc}
@@ -11,7 +10,7 @@
 \usepackage{booktabs}
 \usepackage{tabularx}
 \usepackage{array}
-\usepackage{xcolor}
+\usepackage{microtype}
 \usepackage{url}
 \usepackage[hidelinks]{hyperref}
 
@@ -28,35 +27,15 @@
 \DeclareUnicodeCharacter{2265}{\ensuremath{\ge}}
 \providecommand{\tightlist}{\setlength{\itemsep}{0pt}\setlength{\parskip}{0pt}}
 
-% Highlight unresolved NEED_INFO placeholders during pre-submission review
-\newcommand{\needinfo}{\textbf{\colorbox{yellow!35}{\textcolor{red!75!black}{NEED\_INFO}}}}
-
-$if(ieee_journal_header)$
-\markboth{$ieee_journal_header$}{$title$}
-$endif$
-
-$if(ieee_pubid)$
-\IEEEpubid{\makebox[\columnwidth]{$ieee_pubid$ \hfill} \hspace{\columnsep}\makebox[\columnwidth]{ }}
-$endif$
-
 \begin{document}
 
 \title{$title$}
 
-\author{
-  \IEEEauthorblockN{$ieee_LeadAuthorName$, \IEEEmembership{$ieee_LeadAuthorMembership$}, and $ieee_CoAuthors$}
-  \IEEEauthorblockA{
-    $ieee_Department$\\
-    $ieee_Institution$, $ieee_Location$\\
-    $ieee_Emails$
-  }
-  \thanks{$ieee_ThanksFunding$}
-  \thanks{$ieee_ThanksAuthors$}
-  \thanks{$ieee_ThanksDOI$}
-}
+% Double-blind review author block.
+% For camera-ready submission, replace with full IEEE author names, memberships, and \thanks{...} notes.
+\author{$ieee_author$}
 
 \maketitle
-\IEEEpubidadjcol
 
 $if(abstract)$
 \begin{abstract}

@@ -73,18 +73,6 @@ pandoc paper.md \
     --template=ieee_template.tex \
     -o "$SCRIPT_DIR/paper.tex"
 
-python3 -c '
-p = "'"$SCRIPT_DIR/paper.tex"'"
-lines = open(p, encoding="utf-8").readlines()
-out = []
-for ln in lines:
-    if ln.lstrip().startswith("\\newcommand{\\needinfo}"):
-        out.append(ln)
-    else:
-        out.append(ln.replace("NEED\\_INFO", "\\needinfo{}").replace("\\needinfo{\\_INFO}", "\\needinfo{}"))
-open(p, "w", encoding="utf-8").write("".join(out))
-'
-
 rm -f "$OUTPUT_DIR/figures/"*.pdf "$OVERLEAF_DIR/figures/"*.pdf
 cp "$SCRIPT_DIR/figures/"{beekem_frame_structure,beekem_lifecycle_handshake,beekem_split_merge_flow,beekem_memory_architecture,esp32_key_protection,beekem_eval}.pdf "$OUTPUT_DIR/figures/"
 cp "$SCRIPT_DIR/figures/"{beekem_frame_structure,beekem_lifecycle_handshake,beekem_split_merge_flow,beekem_memory_architecture,esp32_key_protection,beekem_eval}.pdf "$OVERLEAF_DIR/figures/"

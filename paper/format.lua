@@ -1,10 +1,9 @@
--- Pandoc Lua Filter for Clean VS Code Markdown -> Dual IEEE HTML & Native IEEEtran LaTeX
--- Ensures paper.md stays 100% pure CommonMark/GFM (zero Pandoc ::: divs or [@cite] tags)
--- while exporting:
---   1. Standalone two-column IEEE HTML (output/paper.html)
---   2. Idiomatic IEEEtran LaTeX (paper.tex, output/paper.tex, overleaf_submission/main.tex)
---      with native \cite{...}, \bibliographystyle{IEEEtran}, \bibliography{references},
---      \begin{figure*}[!t], and \begin{table*}[!t].
+-- Pandoc Lua Filter for Clean Markdown -> Dual IEEE HTML & Native IEEEtran LaTeX
+-- Keeps paper.md in clean CommonMark/GFM while generating submission-ready IEEEtran LaTeX:
+--   * Native \cite{...} (never corrupting array brackets inside \texttt{...})
+--   * Readable tabularx wrapping tables for prose-rich tables and clean tabular for numeric tables
+--   * Table footnotes attached inside \begin{table*}[!t] ... \end{table*}
+--   * Pure 7-bit ASCII math symbols and IEEE non-breaking spaces (Fig.~1, Table~I, Section~VII)
 
 local num_to_bibkey = {
   [1]  = "yaacoub2020security",
@@ -72,7 +71,6 @@ local num_to_bibkey = {
 local unnumbered_titles = {
   ["data and code availability"] = true,
   ["acknowledgment"] = true,
-  ["author contributions and conflicts of interest"] = true,
   ["references"] = true,
 }
 
@@ -81,13 +79,65 @@ local function stringify_trim(el)
   return s:gsub("^%s+", ""):gsub("%s+$", "")
 end
 
--- Convert IEEE numeric citations in LaTeX text (e.g. "{[}1{]}, {[}2{]}" or "{[}10{]}--{[}12{]}") to \cite{k1,k2}
+-- Extract balanced \texttt{...} spans so numeric array subscripts like uint8_t[32]
+-- are never converted into \cite{...}, and allow clean line wrapping in long inline code.
+local function mask_texttt_spans(tex)
+  local saved = {}
+  local out = {}
+  local pos = 1
+  local len = #tex
+  while pos <= len do
+    local s, e = tex:find("\\texttt{", pos, true)
+    if not s then
+      table.insert(out, tex:sub(pos))
+      break
+    end
+    table.insert(out, tex:sub(pos, s - 1))
+    local depth = 1
+    local cur = e + 1
+    while cur <= len and depth > 0 do
+      local ch = tex:sub(cur, cur)
+      if ch == "\\" and cur + 1 <= len then
+        cur = cur + 2
+      elseif ch == "{" then
+        depth = depth + 1
+        cur = cur + 1
+      elseif ch == "}" then
+        depth = depth - 1
+        cur = cur + 1
+      else
+        cur = cur + 1
+      end
+    end
+    local span = tex:sub(s, cur - 1)
+    -- Allow line breaks at spaces inside long code spans so narrow IEEE columns do not overflow
+    if #span > 24 then
+      span = span:gsub("\\ ", " ")
+    end
+    -- Unescape Pandoc's {[}d{]} inside code spans back to clean [d]
+    span = span:gsub("{%[}", "["):gsub("{%]}", "]")
+    table.insert(saved, span)
+    table.insert(out, "@@TTMASK" .. tostring(#saved) .. "@@")
+    pos = cur
+  end
+  return table.concat(out), saved
+end
+
+local function unmask_texttt_spans(tex, saved)
+  return (tex:gsub("@@TTMASK(%d+)@@", function(idx)
+    return saved[tonumber(idx)] or ""
+  end))
+end
+
+-- Convert IEEE numeric citations in LaTeX prose (e.g. "{[}1{]}, {[}2{]}" or "{[}10{]}--{[}12{]}") to \cite{k1,k2}
 local function convert_numeric_cites_in_tex(tex)
-  -- Unescape Pandoc's {[}d+{]} back to [d+] for numeric citations
-  tex = tex:gsub("{%[}(%d+){%]}", "[%1]")
+  local masked, saved = mask_texttt_spans(tex)
+
+  -- Unescape Pandoc's {[}d+{]} back to [d+] for numeric citations outside \texttt
+  masked = masked:gsub("{%[}(%d+){%]}", "[%1]")
 
   -- 1. Expand ranges like [10]--[12] or [10]–[12] into [10], [11], [12]
-  tex = tex:gsub("%[(%d+)%]%-%-?%[(%d+)%]", function(a_str, b_str)
+  masked = masked:gsub("%[(%d+)%]%-%-?%[(%d+)%]", function(a_str, b_str)
     local a, b = tonumber(a_str), tonumber(b_str)
     if a and b and a <= b and b <= 65 and (b - a) <= 15 then
       local parts = {}
@@ -98,7 +148,7 @@ local function convert_numeric_cites_in_tex(tex)
     end
     return "[" .. a_str .. "]--[" .. b_str .. "]"
   end)
-  tex = tex:gsub("%[(%d+)%]–%[(%d+)%]", function(a_str, b_str)
+  masked = masked:gsub("%[(%d+)%]–%[(%d+)%]", function(a_str, b_str)
     local a, b = tonumber(a_str), tonumber(b_str)
     if a and b and a <= b and b <= 65 and (b - a) <= 15 then
       local parts = {}
@@ -113,20 +163,20 @@ local function convert_numeric_cites_in_tex(tex)
   -- 2. Collapse consecutive "[n1], [n2], ..." sequences into \cite{key1,key2,...}
   local pos = 1
   local out = {}
-  local len = #tex
+  local len = #masked
   while pos <= len do
-    local s, e, first_num = tex:find("%[(%d+)%]", pos)
+    local s, e, first_num = masked:find("%[(%d+)%]", pos)
     if not s then
-      table.insert(out, tex:sub(pos))
+      table.insert(out, masked:sub(pos))
       break
     end
     local n1 = tonumber(first_num)
     if n1 and num_to_bibkey[n1] then
-      table.insert(out, tex:sub(pos, s - 1))
+      table.insert(out, masked:sub(pos, s - 1))
       local keys = { num_to_bibkey[n1] }
       local cur_end = e
       while true do
-        local ns, ne, next_num = tex:find("^,%s*%[(%d+)%]", cur_end + 1)
+        local ns, ne, next_num = masked:find("^,%s*%[(%d+)%]", cur_end + 1)
         if ns then
           local nk = tonumber(next_num)
           if nk and num_to_bibkey[nk] then
@@ -142,33 +192,92 @@ local function convert_numeric_cites_in_tex(tex)
       table.insert(out, "\\cite{" .. table.concat(keys, ",") .. "}")
       pos = cur_end + 1
     else
-      table.insert(out, tex:sub(pos, e))
+      table.insert(out, masked:sub(pos, e))
       pos = e + 1
     end
   end
-  return table.concat(out)
+  local result = table.concat(out)
+
+  -- 3. IEEE non-breaking spaces before figure/table/section numbers and pure 7-bit ASCII symbols
+  result = result:gsub("Fig%.%s+(%d+)", "Fig.~%1")
+  result = result:gsub("Tables%s+([IVX]+)", "Tables~%1")
+  result = result:gsub("Table%s+([IVX]+)", "Table~%1")
+  result = result:gsub("Section%s+([IVX]+)", "Section~%1")
+  result = result:gsub("µ", "\\ensuremath{\\mu}")
+  result = result:gsub("×", "\\ensuremath{\\times}")
+
+  result = unmask_texttt_spans(result, saved)
+  -- Also sanitize bare Unicode micro/times inside restored code spans if any
+  result = result:gsub("µ", "\\ensuremath{\\mu}")
+  result = result:gsub("×", "\\ensuremath{\\times}")
+  return result
 end
 
 local function blocks_to_clean_latex(blks)
   local tex = pandoc.write(pandoc.Pandoc(blks), "latex")
   tex = tex:gsub("^%s+", ""):gsub("%s+$", "")
-  tex = tex:gsub("\\texttt{NEED\\_INFO}", "\\needinfo{}")
-  tex = tex:gsub("NEED\\_INFO", "\\needinfo{}")
   tex = convert_numeric_cites_in_tex(tex)
   return tex
 end
 
-local function render_latex_table(tbl, caption_override, table_idx)
+local function render_latex_table(tbl, caption_override, table_idx, footnote_tex)
+  local ncols = #tbl.colspecs
   local aligns = {}
-  for i, spec in ipairs(tbl.colspecs) do
-    local al = tostring(spec[1])
+  local max_len = {}
+  for c = 1, ncols do
+    max_len[c] = 0
+    local al = tostring(tbl.colspecs[c][1])
     if al:match("AlignRight") then
-      aligns[i] = "r"
+      aligns[c] = "r"
     elseif al:match("AlignCenter") then
-      aligns[i] = "c"
+      aligns[c] = "c"
     else
-      aligns[i] = "l"
+      aligns[c] = "l"
     end
+  end
+
+  local function measure_row(row)
+    for c, cell in ipairs(row.cells) do
+      local slen = #stringify_trim(cell.contents)
+      if slen > (max_len[c] or 0) then
+        max_len[c] = slen
+      end
+    end
+  end
+
+  if tbl.head and tbl.head.rows then
+    for _, row in ipairs(tbl.head.rows) do measure_row(row) end
+  end
+  for _, body in ipairs(tbl.bodies) do
+    for _, row in ipairs(body.body) do measure_row(row) end
+  end
+
+  local max_cell = 0
+  for c = 1, ncols do
+    if max_len[c] > max_cell then max_cell = max_len[c] end
+  end
+
+  -- Prose-rich tables (any cell > 60 chars) use native readable tabularx wrapping (8pt IEEE font);
+  -- compact numeric tables use standard tabular scaled cleanly to \textwidth.
+  local use_tabularx = (max_cell > 60) and (ncols <= 4)
+
+  local col_spec = ""
+  if use_tabularx then
+    if ncols == 3 then
+      col_spec = "@{}>{\\raggedright\\arraybackslash}p{0.23\\textwidth}>{\\raggedright\\arraybackslash}X>{\\raggedright\\arraybackslash}X@{}"
+    elseif ncols == 4 and max_len[2] > 120 then
+      -- 4-column Residual Risks table (Table VII): wide columns 2 and 4
+      col_spec = "@{}>{\\raggedright\\arraybackslash}p{0.17\\textwidth}>{\\raggedright\\arraybackslash}X>{\\raggedright\\arraybackslash}p{0.22\\textwidth}>{\\raggedright\\arraybackslash}X@{}"
+    elseif ncols == 4 then
+      -- 4-column Split/Merge/Dual-Tier table (Table V)
+      col_spec = "@{}>{\\raggedright\\arraybackslash}p{0.26\\textwidth}>{\\raggedright\\arraybackslash}p{0.22\\textwidth}>{\\raggedright\\arraybackslash}p{0.20\\textwidth}>{\\raggedright\\arraybackslash}X@{}"
+    else
+      local specs = {}
+      for _ = 1, ncols do table.insert(specs, ">{\\raggedright\\arraybackslash}X") end
+      col_spec = "@{}" .. table.concat(specs, "") .. "@{}"
+    end
+  else
+    col_spec = "@{}" .. table.concat(aligns, "") .. "@{}"
   end
 
   local lines = {}
@@ -179,8 +288,14 @@ local function render_latex_table(tbl, caption_override, table_idx)
   end
   table.insert(lines, "\\label{tab:t" .. tostring(table_idx) .. "}")
   table.insert(lines, "\\footnotesize")
-  table.insert(lines, "\\resizebox{\\textwidth}{!}{%")
-  table.insert(lines, "\\begin{tabular}{@{}" .. table.concat(aligns, "") .. "@{}}")
+  table.insert(lines, "\\setlength{\\tabcolsep}{4pt}")
+  if use_tabularx then
+    table.insert(lines, "\\renewcommand{\\arraystretch}{1.15}")
+    table.insert(lines, "\\begin{tabularx}{\\textwidth}{" .. col_spec .. "}")
+  else
+    table.insert(lines, "\\resizebox{\\textwidth}{!}{%")
+    table.insert(lines, "\\begin{tabular}{" .. col_spec .. "}")
+  end
   table.insert(lines, "\\toprule")
 
   if tbl.head and tbl.head.rows then
@@ -209,8 +324,16 @@ local function render_latex_table(tbl, caption_override, table_idx)
   end
 
   table.insert(lines, "\\bottomrule")
-  table.insert(lines, "\\end{tabular}%")
-  table.insert(lines, "}")
+  if use_tabularx then
+    table.insert(lines, "\\end{tabularx}")
+  else
+    table.insert(lines, "\\end{tabular}%")
+    table.insert(lines, "}")
+  end
+  if footnote_tex and footnote_tex ~= "" then
+    table.insert(lines, "\\vspace{3pt}")
+    table.insert(lines, "\\par\\noindent\\begin{minipage}{\\textwidth}\\scriptsize " .. footnote_tex .. "\\end{minipage}")
+  end
   table.insert(lines, "\\end{table*}")
   return pandoc.RawBlock("latex", table.concat(lines, "\n"))
 end
@@ -218,35 +341,6 @@ end
 local function extract_single_image(block)
   if block.t == "Para" and #block.content == 1 and block.content[1].t == "Image" then
     return block.content[1]
-  end
-  return nil
-end
-
-local function is_metadata_table(tbl)
-  if tbl.head and tbl.head.rows and #tbl.head.rows > 0 then
-    local row = tbl.head.rows[1]
-    if row.cells and #row.cells > 0 then
-      local first_cell = stringify_trim(row.cells[1].contents)
-      if first_cell:find("IEEE Manuscript Metadata") then
-        return true
-      end
-    end
-  end
-  return false
-end
-
-function Code(el)
-  if el.text:find("NEED_INFO") and FORMAT:match("html") then
-    local html = el.text:gsub("NEED_INFO", '<span class="need-info">NEED_INFO</span>')
-    return pandoc.RawInline("html", "<code>" .. html .. "</code>")
-  end
-  return nil
-end
-
-function Str(el)
-  if el.text:find("NEED_INFO") and FORMAT:match("html") then
-    local html = el.text:gsub("NEED_INFO", '<span class="need-info">NEED_INFO</span>')
-    return pandoc.RawInline("html", html)
   end
   return nil
 end
@@ -274,13 +368,7 @@ function Pandoc(doc)
     elseif is_latex and block.t == "HorizontalRule" then
       -- omit Markdown horizontal rules in IEEEtran LaTeX
 
-    -- 3. Handle top IEEE Manuscript Metadata table
-    elseif block.t == "Table" and is_metadata_table(block) then
-      if not is_latex then
-        blocks:insert(pandoc.Div({ block }, pandoc.Attr("", { "ieee-frontmatter" })))
-      end
-
-    -- 4. Handle Section Headers
+    -- 3. Handle Section Headers
     elseif block.t == "Header" then
       local heading_text = stringify_trim(block.content)
       local lower_text = heading_text:lower()
@@ -328,11 +416,11 @@ function Pandoc(doc)
         end
       end
 
-    -- 5. Skip manual Markdown reference entries in LaTeX (handled by \bibliography{references})
+    -- 4. Skip manual Markdown reference entries in LaTeX (handled by \bibliography{references})
     elseif is_latex and in_references then
       -- omit manual Markdown reference paragraphs in LaTeX
 
-    -- 6. Extract Abstract & Index Terms in LaTeX mode
+    -- 5. Extract Abstract & Index Terms in LaTeX mode
     elseif is_latex and in_abstract and block.t == "Para" then
       local para_str = stringify_trim(block)
       if para_str:match("^Index Terms[—%-:]") then
@@ -350,7 +438,7 @@ function Pandoc(doc)
       doc.meta.keywords_line = pandoc.MetaInlines({ pandoc.RawInline("latex", kw) })
       in_abstract = false
 
-    -- 7. Convert Image + "*Fig. X. ...*" Caption into IEEEtran \begin{figure*}[!t] in LaTeX
+    -- 6. Convert Image + "*Fig. X. ...*" Caption into IEEEtran \begin{figure*}[!t] in LaTeX
     elseif is_latex and extract_single_image(block) ~= nil then
       local img = extract_single_image(block)
       local src_pdf = img.src:gsub("%.svg$", ".pdf")
@@ -359,14 +447,13 @@ function Pandoc(doc)
       if i + 1 <= n and doc.blocks[i + 1].t == "Para" then
         local next_str = stringify_trim(doc.blocks[i + 1])
         if next_str:match("^Fig%.%s*%d+%.") then
-          -- Unwrap outer Emph if italicized in Markdown
           local next_blk = doc.blocks[i + 1]
           local inlines = next_blk.content
           if #inlines == 1 and inlines[1].t == "Emph" then
             inlines = inlines[1].content
           end
           cap_tex = blocks_to_clean_latex({ pandoc.Plain(inlines) })
-          cap_tex = cap_tex:gsub("^Fig%.%s*%d+%.%s*", "")
+          cap_tex = cap_tex:gsub("^Fig%.%s*~?%d+%.%s*", "")
           i = i + 1
         end
       end
@@ -383,7 +470,7 @@ function Pandoc(doc)
       }
       blocks:insert(pandoc.RawBlock("latex", table.concat(fig_lines, "\n")))
 
-    -- 8. Detect IEEE "**TABLE I. ...**" caption paragraphs preceding a Table in LaTeX
+    -- 7. Detect IEEE "**TABLE I. ...**" caption paragraphs preceding a Table in LaTeX
     elseif is_latex and block.t == "Para" and stringify_trim(block):match("^TABLE [IVX]+[%.%s—:]") then
       local inlines = block.content
       if #inlines == 1 and inlines[1].t == "Strong" then
@@ -393,13 +480,22 @@ function Pandoc(doc)
       cap_tex = cap_tex:gsub("^TABLE [IVX]+[%.%s—:]+", "")
       pending_table_caption = cap_tex
 
-    -- 9. Convert Tables to IEEEtran table* in LaTeX mode
+    -- 8. Convert Tables (plus any immediately following italicized "*..." footnote) to IEEEtran table*
     elseif is_latex and block.t == "Table" then
       table_idx = table_idx + 1
-      blocks:insert(render_latex_table(block, pending_table_caption, table_idx))
+      local fn_tex = nil
+      if i + 1 <= n and doc.blocks[i + 1].t == "Para" then
+        local next_blk = doc.blocks[i + 1]
+        local next_str = stringify_trim(next_blk)
+        if next_str:sub(1, 1) == "*" and #next_blk.content == 1 and next_blk.content[1].t == "Emph" then
+          fn_tex = blocks_to_clean_latex({ next_blk })
+          i = i + 1
+        end
+      end
+      blocks:insert(render_latex_table(block, pending_table_caption, table_idx, fn_tex))
       pending_table_caption = nil
 
-    -- 10. Convert ordinary paragraphs/lists in LaTeX mode with native \cite{...} & \needinfo{}
+    -- 9. Convert ordinary paragraphs/lists in LaTeX mode with native \cite{...}
     elseif is_latex then
       if pending_table_caption ~= nil then
         blocks:insert(pandoc.RawBlock("latex", pending_table_caption))
