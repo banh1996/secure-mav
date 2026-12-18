@@ -1,22 +1,22 @@
 #pragma once
 // ============================================================================
-// Embedded BeeKEM for Constrained UAV Swarms (ESP32-D0WD-V3, C++17)
-// Phase 1 Classical (X25519) & Phase 2 Minimalist Post-Quantum Hybrid (ML-KEM-512 + X25519)
+// Embedded BeeKEM for Constrained UAV Swarms (ESP32 / ESP32-C3 / ESP32-S3, C++17)
+// Classical (X25519), PQ-Hybrid (ML-KEM-512 + X25519), and PQ-DualTier (ML-DSA-44 / PQ-HMAC)
 //
 // 100% Bit-Exact with Rust `src/crypto/beekem.rs`:
-//   - Dual Modes: `MODE_CLASSICAL = 1` & `MODE_PQ_HYBRID = 2` (NIST FIPS 203 ML-KEM-512 + X25519)
+//   - Modes: `MODE_CLASSICAL = 1`, `MODE_PQ_HYBRID = 2`, `MODE_PQ_DUAL_TIER = 3`
 //   - Rootless `mlkem_ek` Elimination: omits unused 800-B `mlkem_ek` at the root node,
 //     saving 800 B RAM + 800 B (3.4 ESP-NOW chunks) on EVERY `BKO1` op!
-//   - Dynamic Conflict-Aware `mlkem_ek` Heap Allocation: allocates 800 B ONLY for active
-//     non-root `NodeVersion`s and frees immediately when causally pruned on merge!
-//   - Zero-Idle-DK Seed Vaulting: `0 B` plaintext 1,632-B `mlkem_dk` in DRAM; direct-path
-//     secrets remain 32-B seeds inside `Arenas 5..8` and expand transiently on heap!
+//   - Four-State `EkKind` Tree Compression: Flash DROM zero-copy leaf keys, 32-B self-path
+//     hashes, dynamic 800-B heap allocation ONLY for active copath/rotated peers, freed on merge!
+//   - Seed-Only Ephemeral Expansion: `0 B` idle 1,632-B `mlkem_dk` or 2,560-B `mldsa_sk` in DRAM;
+//     direct-path and signing secrets stay as 32-B seeds and expand transiently on heap + zeroize!
 //   - Causal Operation DAG (`MAX_DAG_OPS = 64`, 16-byte `OpId`, <= 4 parents)
 //   - Conflict-Key Ratchet Tree (`MAX_LEAVES = 16`, `MAX_CONFLICTS = 4`/node)
 //   - Partition-Scoped `absent_mask` + `covered_mask` soundness/completeness invariant
 //   - Monotonic CRDT OR-Set `revoked_mask` permanent revocation across merges
-//   - 4-Slot Active Causal Traffic Key Ring (`KeyVault Arenas 0..3`)
-//   - `SMC1` 250-B ESP-NOW chunker with 8-bit `frame_tag` reassembly guard
+//   - 4-Slot Active Causal Traffic Key Ring (`KeySlot32`, zeroized on overwrite/revoke)
+//   - `"SC"` 250-B ESP-NOW chunker with 8-bit `frame_tag` reassembly guard & `BKN1` chunk NACK
 //   - `SwarmPartitionTracker` with RSSI/Timeout Hysteresis for real ESP-NOW Broadcast
 // ============================================================================
 
@@ -29,7 +29,6 @@
 #include <Curve25519.h>
 #include <Ed25519.h>
 
-#include "esp32_whitebox_vault.h"
 #include "ml_kem_512.h"
 #include "ml_dsa_44.h"
 #include "sec_mavlink_esp32.h"
@@ -92,9 +91,9 @@ enum ApplyStatus : int8_t {
     APPLY_ERR             = -1,
     APPLY_DUPLICATE       = 0,
     APPLY_OK_NO_KEY       = 1, // Valid cross-partition op (strict backward secrecy: no key!)
-    APPLY_OK_DECRYPTED    = 2, // Decrypted root key & installed in KeyVault ring
+    APPLY_OK_DECRYPTED    = 2, // Decrypted root key & installed in active traffic key ring
     APPLY_MISSING_PARENTS = 3, // Buffered in pending queue; caller should emit BKQ1
-    APPLY_REVOKED_SELF    = 4, // Self permanently revoked -> KeyVault wiped!
+    APPLY_REVOKED_SELF    = 4, // Self permanently revoked -> group key slots zeroized!
 };
 
 enum DecryptCode : uint8_t {
@@ -266,7 +265,7 @@ inline bool derive_mldsa_pk_from_ed_seed(const uint8_t ed25519_seed[32], uint8_t
     return ok;
 }
 
-// Transiently expand 2,560-B ML-DSA-44 secret key from vaulted 32-B seed xi, sign deterministically, and wipe!
+// Transiently expand 2,560-B ML-DSA-44 secret key from 32-B seed xi, sign deterministically, and zeroize!
 inline bool sign_mldsa_from_seed(const uint8_t xi[MlDsa44::SEED_BYTES],
                                  const uint8_t* msg, size_t msg_len,
                                  uint8_t out_sig[MlDsa44::SIG_BYTES]) {
@@ -738,7 +737,7 @@ public:
 };
 
 // ============================================================================
-// BEEKEM NODE, DAG, AND 10-ARENA KEYVAULT STORAGE STRUCTS
+// BEEKEM NODE, DAG, AND ZEROIZING KEY-SLOT STORAGE STRUCTS
 // ============================================================================
 
 enum EkKind : uint8_t {
@@ -912,8 +911,8 @@ struct RawOpCacheEntry {
     }
 };
 
-struct CausalVaultSlot {
-    Esp32WhiteBoxVault vault; // Arenas 0..3
+struct CausalKeySlot {
+    KeySlot32          key;
     bool               valid = false;
     uint8_t            op_id[OP_ID_LEN] = {};
     uint8_t            key_id[KEY_ID_LEN] = {};
@@ -921,10 +920,8 @@ struct CausalVaultSlot {
     uint8_t            key_salt[3] = {};
     SmepAntiReplay     sender_replay[MAX_LEAVES];
 
-    explicit CausalVaultSlot(uint8_t arena) : vault(arena) {}
-
     void wipe_slot() {
-        vault.clear();
+        key.clear();
         valid = false;
         memset(op_id, 0, sizeof(op_id));
         memset(key_id, 0, sizeof(key_id));
@@ -934,10 +931,10 @@ struct CausalVaultSlot {
     }
 };
 
-// Primary direct-path seed sealed inside Esp32SeedVault (Arenas 5..8) +
-// bounded transient sibling conflict cache (max 3 entries, wiped on prune).
-struct LevelSecretVault {
-    Esp32SeedVault vault; // Arena 5 + level
+// Primary direct-path 32-B seed (expanded transiently to ML-KEM-512 dk on demand, 0 B idle dk) +
+// bounded transient sibling conflict cache (max 3 entries, zeroized on prune).
+struct LevelSecretSlot {
+    KeySlot32      primary;
     bool           has_primary = false;
     uint8_t        primary_op_id[OP_ID_LEN] = {};
     uint8_t        primary_node = 0;
@@ -949,10 +946,10 @@ struct LevelSecretVault {
     uint8_t extra_node[MAX_EXTRA] = {};
     uint8_t extra_seed[MAX_EXTRA][32] = {};
 
-    explicit LevelSecretVault(uint8_t arena) : vault(arena) {}
+    ~LevelSecretSlot() { clear(); }
 
     void clear() {
-        vault.clear();
+        primary.clear();
         has_primary = false;
         memset(primary_op_id, 0, sizeof(primary_op_id));
         primary_node = 0;
@@ -963,19 +960,19 @@ struct LevelSecretVault {
 
     void push_secret(uint8_t node_idx, const uint8_t op_id[OP_ID_LEN], const uint8_t seed[32], bool strict_prune) {
         if (strict_prune) {
-            // Wipe all previous sibling seeds immediately for Forward Secrecy / PCS
+            // Zeroize all previous sibling seeds immediately for Forward Secrecy / PCS
             extra_count = 0;
             wipe(extra_seed, sizeof(extra_seed));
             primary_node = node_idx;
             memcpy(primary_op_id, op_id, OP_ID_LEN);
-            vault.seal(seed);
+            primary.set(seed);
             has_primary = true;
             return;
         }
         // Preserve previous primary in bounded transient cache for concurrent double-merge race
         if (has_primary) {
             uint8_t old_seed[32];
-            if (vault.extract_and_remask(old_seed)) {
+            if (primary.copy_out(old_seed)) {
                 if (extra_count >= MAX_EXTRA) {
                     memmove(extra_op_id[0], extra_op_id[1], (MAX_EXTRA - 1) * OP_ID_LEN);
                     memmove(&extra_node[0], &extra_node[1], MAX_EXTRA - 1);
@@ -991,14 +988,14 @@ struct LevelSecretVault {
         }
         primary_node = node_idx;
         memcpy(primary_op_id, op_id, OP_ID_LEN);
-        vault.seal(seed);
+        primary.set(seed);
         has_primary = true;
     }
 
-    bool find_and_extract(uint8_t target_node, const uint8_t op_prefix[KEY_ID_LEN], uint8_t out_seed[32]) {
+    bool find_and_extract(uint8_t target_node, const uint8_t op_prefix[KEY_ID_LEN], uint8_t out_seed[32]) const {
         if (has_primary && primary_node == target_node &&
             memcmp(primary_op_id, op_prefix, KEY_ID_LEN) == 0) {
-            return vault.extract_and_remask(out_seed);
+            return primary.copy_out(out_seed);
         }
         for (int i = static_cast<int>(extra_count) - 1; i >= 0; --i) {
             if (extra_node[i] == target_node &&
@@ -1059,6 +1056,15 @@ struct SwarmPartitionTracker {
         return false;
     }
 
+    // Mark an author reachable immediately upon receiving a cryptographically verified BKO1 op
+    // so deterministic sponsor election stays synchronized during reunion merges.
+    void observe_verified_op(uint8_t author_leaf, uint32_t now_ms) {
+        if (author_leaf >= MAX_LEAVES) return;
+        last_heard_ms[author_leaf] = now_ms;
+        reachable[author_leaf] = true;
+        merge_streak[author_leaf] = 0;
+    }
+
     // Periodic tick: returns true if any peer timed out (> split_timeout_ms)
     bool tick(size_t my_leaf, size_t n_leaves, uint32_t now_ms) {
         bool any_split = false;
@@ -1095,7 +1101,7 @@ struct SwarmPartitionTracker {
 };
 
 // ============================================================================
-// BEEKEM UAV LEAF ENGINE (10-ARENA KEYVAULT + CONFLICT TREE + CAUSAL DAG)
+// BEEKEM UAV LEAF ENGINE (SEED-ONLY EPHEMERAL EXPANSION + CONFLICT TREE + DAG)
 // ============================================================================
 class BeeKemLeaf {
 public:
@@ -1104,7 +1110,7 @@ public:
     size_t          leaf_idx      = 0;
     Mode            mode          = MODE_CLASSICAL;
     SmepCipherSuite cipher_suite  = SMEP_CIPHER_CHACHA20_POLY1305;
-    CryptoExecMode  exec_mode     = CRYPTO_EXEC_WHITEBOX;
+    CryptoExecMode  exec_mode     = CRYPTO_EXEC_SOFTWARE;
     bool            initialized   = false;
     bool            in_group      = false;
 
@@ -1119,15 +1125,15 @@ public:
     bool            has_reunion_key      = false;
     bool            reunion_dirty        = false;
 
-    // 10-Arena Physical Memory Scattering KeyVault (5,120 / 8,192 B RTC_SLOW = 62.5%):
-    //   Arenas 0..3 : 4 Active Causal Root Traffic Keys (dual-key grace + concurrent merges)
-    //   Arena  4    : Ed25519 Long-Term Leaf Signing Seed (32 B)
-    //   Arenas 5..8 : Seed-Vaulted BeeKEM Direct-Path Secrets [0..3]
-    //   Arena  9    : FIPS 204 ML-DSA-44 Signing Seed xi (32 B, 0 B idle 2,560-B sk in DRAM!)
-    CausalVaultSlot  key_ring[MAX_ACTIVE_KEYS];
-    Esp32SeedVault   ed25519_vault;
-    LevelSecretVault level_secrets[MAX_DEPTH];
-    Esp32SeedVault   pq_reserved_vault;
+    // Zeroizing 32-B Key & Seed Slots (Seed-Only Ephemeral Expansion: 0 B idle mlkem_dk/mldsa_sk in DRAM):
+    //   key_ring[0..3]      : 4 Active Causal Root Traffic Keys (dual-key grace + concurrent merges)
+    //   ed25519_seed        : Ed25519 Long-Term Leaf Signing Seed (32 B)
+    //   level_secrets[0..3] : BeeKEM Direct-Path 32-B Seeds [0..3] (expanded transiently on decaps)
+    //   mldsa_seed          : FIPS 204 ML-DSA-44 Signing Seed xi (32 B, expanded transiently on sign)
+    CausalKeySlot   key_ring[MAX_ACTIVE_KEYS];
+    KeySlot32       ed25519_seed;
+    LevelSecretSlot level_secrets[MAX_DEPTH];
+    KeySlot32       mldsa_seed;
 
     // Compact Conflict-Key Ratchet Tree (exact 2*N - 1 nodes active; <= 7.1 KiB for N=16!)
     PublicNode      nodes[MAX_NODES];
@@ -1153,9 +1159,10 @@ public:
     uint64_t        tx_counter = 0;
     uint8_t         tx_seq     = 0;
 
-    // Missing parent info populated on APPLY_MISSING_PARENTS
+    // Missing parent info populated on APPLY_MISSING_PARENTS & last processed op author
     uint8_t         last_missing_count = 0;
     uint8_t         last_missing_parents[MAX_PARENTS][OP_ID_LEN] = {};
+    uint8_t         last_op_author = 0;
 
     // On-silicon microsecond performance counters
     uint32_t        last_init_us       = 0;
@@ -1167,11 +1174,7 @@ public:
     uint32_t        last_encrypt_us    = 0;
     uint32_t        last_decrypt_us    = 0;
 
-    BeeKemLeaf()
-        : key_ring{CausalVaultSlot(0), CausalVaultSlot(1), CausalVaultSlot(2), CausalVaultSlot(3)},
-          ed25519_vault(4),
-          level_secrets{LevelSecretVault(5), LevelSecretVault(6), LevelSecretVault(7), LevelSecretVault(8)},
-          pq_reserved_vault(9) {}
+    BeeKemLeaf() = default;
 
     ~BeeKemLeaf() {
         clear_caches();
@@ -1242,10 +1245,10 @@ public:
         return node_count(num_leaves) * sizeof(PublicNode) + num_leaves * 32 + active_pq_ek_bytes() + dsa_heap;
     }
 
-    uint32_t total_vault_generations() const {
-        uint32_t g = ed25519_vault.remask_generation + pq_reserved_vault.remask_generation;
-        for (size_t i = 0; i < MAX_ACTIVE_KEYS; ++i) g += key_ring[i].vault.remask_generation;
-        for (size_t i = 0; i < MAX_DEPTH; ++i) g += level_secrets[i].vault.remask_generation;
+    uint32_t total_key_rotations() const {
+        uint32_t g = ed25519_seed.rotation_count + mldsa_seed.rotation_count;
+        for (size_t i = 0; i < MAX_ACTIVE_KEYS; ++i) g += key_ring[i].key.rotation_count;
+        for (size_t i = 0; i < MAX_DEPTH; ++i) g += level_secrets[i].primary.rotation_count;
         return g;
     }
 
@@ -1533,14 +1536,14 @@ public:
         num_heads = 0;
         in_group = !is_joining_outside;
 
-        ed25519_vault.seal(my_ed25519_seed);
+        ed25519_seed.set(my_ed25519_seed);
         if (mode_is_dual_tier(m)) {
             uint8_t dsa_xi[MlDsa44::SEED_BYTES];
             derive_mldsa_seed(my_ed25519_seed, dsa_xi);
-            pq_reserved_vault.seal(dsa_xi);
+            mldsa_seed.set(dsa_xi);
             wipe(dsa_xi, sizeof(dsa_xi));
         } else {
-            pq_reserved_vault.clear();
+            mldsa_seed.clear();
         }
 
         uint8_t gen_id[OP_ID_LEN];
@@ -1914,7 +1917,7 @@ public:
             // Generate ONE shared ephemeral X25519 keypair for the entire BKO1 op!
             uint8_t op_eph_sk[32], esk_c[32];
             for (int w = 0; w < 8; ++w) {
-                uint32_t r = Esp32WhiteBoxVault::hw_trng_u32();
+                uint32_t r = esp_random();
                 memcpy(op_eph_sk + w * 4, &r, 4);
             }
             op_eph_sk[0]  &= 248;
@@ -1933,7 +1936,7 @@ public:
                 if (mode_is_pq(mode)) {
                     uint8_t mlkem_m[32];
                     for (int w = 0; w < 8; ++w) {
-                        uint32_t r = Esp32WhiteBoxVault::hw_trng_u32();
+                        uint32_t r = esp_random();
                         memcpy(mlkem_m + w * 4, &r, 4);
                     }
                     bool sok = seal_hybrid_secret_shared_eph(
@@ -1974,9 +1977,9 @@ public:
         uint8_t op_id[OP_ID_LEN];
         compute_op_id(out_wire, body_len, op_id);
 
-        // Sign with vaulted Ed25519 seed (Arena 4) + Risk-Adaptive Tier-1 PQ-HMAC or Tier-2 ML-DSA-44 (Arena 9)
+        // Sign with Ed25519 seed + Risk-Adaptive Tier-1 PQ-HMAC or Tier-2 ML-DSA-44 (ephemeral seed expansion)
         uint8_t ed_seed[32], sig_dig[32];
-        if (!ed25519_vault.extract_and_remask(ed_seed)) return 0;
+        if (!ed25519_seed.copy_out(ed_seed)) return 0;
         sha256_two(reinterpret_cast<const uint8_t*>("BEEKEM-SIGN-V1"), 14, out_wire, body_len, sig_dig);
         Ed25519::sign(out_wire + body_len, ed_seed, leaf_ed_pks[leaf_idx], sig_dig, 32);
         wipe(ed_seed, sizeof(ed_seed));
@@ -1985,7 +1988,7 @@ public:
             compute_pq_hmac(reunion_auth_key, out_wire, body_len, out_wire + body_len + 64);
         } else if ((op_flags & OP_FLAG_AUTH_MLDSA) != 0) {
             uint8_t dsa_xi[MlDsa44::SEED_BYTES];
-            if (!pq_reserved_vault.extract_and_remask(dsa_xi)) return 0;
+            if (!mldsa_seed.copy_out(dsa_xi)) return 0;
             bool dsa_ok = sign_mldsa_from_seed(dsa_xi, sig_dig, 32, out_wire + body_len + 64);
             wipe(dsa_xi, sizeof(dsa_xi));
             if (!dsa_ok) return 0;
@@ -2126,6 +2129,7 @@ public:
         size_t body_len = 0, extra_auth = 0;
         if (!compute_bko1_body_len(wire, len, &body_len, &extra_auth)) return APPLY_ERR;
         uint8_t author = wire[8];
+        last_op_author = author;
         uint8_t n_parents = wire[17];
 
         uint8_t op_id[OP_ID_LEN];
@@ -2186,7 +2190,7 @@ public:
             memcpy(out_pkt + 16 + i * OP_ID_LEN, heads[i], OP_ID_LEN);
         }
         uint8_t ed_seed[32], dig[32];
-        if (!ed25519_vault.extract_and_remask(ed_seed)) return 0;
+        if (!ed25519_seed.copy_out(ed_seed)) return 0;
         sha256_two(reinterpret_cast<const uint8_t*>("BEEKEM-BEACON-V1"), 16, out_pkt, body_len, dig);
         Ed25519::sign(out_pkt + body_len, ed_seed, leaf_ed_pks[leaf_idx], dig, 32);
         wipe(ed_seed, sizeof(ed_seed));
@@ -2253,7 +2257,7 @@ public:
         const uint8_t* inner_payload, size_t inner_len, uint8_t* wire_out
     ) {
         if (!initialized || !in_group || inner_len > 220) return 0;
-        CausalVaultSlot* slot = find_key_slot(active_tx_op_id);
+        CausalKeySlot* slot = find_key_slot(active_tx_op_id);
         if (!slot) return 0;
 
         tx_counter++;
@@ -2346,7 +2350,7 @@ public:
         if (out_sender) *out_sender = sender;
         if (out_key_id) memcpy(out_key_id, kid, KEY_ID_LEN);
 
-        CausalVaultSlot* slot = find_key_slot_by_kid(kid);
+        CausalKeySlot* slot = find_key_slot_by_kid(kid);
         if (!slot) return DEC_UNKNOWN_KEY;
         if (!slot->sender_replay[sender].check(counter)) return DEC_REJECTED;
 
@@ -2389,7 +2393,7 @@ private:
                                      (static_cast<uint16_t>(tmp) << 3) ^ (tmp >> 4));
     }
 
-    CausalVaultSlot* find_key_slot(const uint8_t op_id[OP_ID_LEN]) {
+    CausalKeySlot* find_key_slot(const uint8_t op_id[OP_ID_LEN]) {
         for (size_t i = 0; i < MAX_ACTIVE_KEYS; ++i) {
             if (key_ring[i].valid && memcmp(key_ring[i].op_id, op_id, OP_ID_LEN) == 0) {
                 return &key_ring[i];
@@ -2398,7 +2402,7 @@ private:
         return nullptr;
     }
 
-    CausalVaultSlot* find_key_slot_by_kid(const uint8_t kid[KEY_ID_LEN]) {
+    CausalKeySlot* find_key_slot_by_kid(const uint8_t kid[KEY_ID_LEN]) {
         for (size_t i = 0; i < MAX_ACTIVE_KEYS; ++i) {
             if (key_ring[i].valid && memcmp(key_ring[i].key_id, kid, KEY_ID_LEN) == 0) {
                 return &key_ring[i];
@@ -2436,7 +2440,7 @@ private:
         memcpy(key_ring[chosen].key_id, op_id, KEY_ID_LEN);
         key_ring[chosen].lamport = op_lamport;
         memcpy(key_ring[chosen].key_salt, salt, 3);
-        key_ring[chosen].vault.seal_key(data_key, SwAes128Gcm::SBOX, SwAes128Gcm::RCON);
+        key_ring[chosen].key.set(data_key);
 
         memcpy(active_tx_op_id, op_id, OP_ID_LEN);
         tx_counter = 0;
@@ -2838,7 +2842,7 @@ private:
     }
 
     // ------------------------------------------------------------------------
-    // AEAD DATA PLANE BACKED BY KEYVAULT ARENAS 0..3
+    // AEAD DATA PLANE BACKED BY 4-SLOT CAUSAL TRAFFIC KEY RING
     // ------------------------------------------------------------------------
     static void build_nonce(const uint8_t key_salt[3], uint8_t sender, uint64_t counter, uint8_t out[12]) {
         out[0] = key_salt[0];
@@ -2848,80 +2852,59 @@ private:
         for (int i = 0; i < 8; ++i) out[4 + i] = static_cast<uint8_t>((counter >> (56 - i * 8)) & 0xFF);
     }
 
-    bool aead_encrypt_with_slot(CausalVaultSlot& slot, uint8_t sender, uint64_t counter,
+    bool aead_encrypt_with_slot(CausalKeySlot& slot, uint8_t sender, uint64_t counter,
                                 const uint8_t* aad, size_t aad_len,
                                 const uint8_t* pt, size_t pt_len, uint8_t* ct_tag_out) {
+        if (!slot.key.valid) return false;
         uint8_t nonce[12];
         build_nonce(slot.key_salt, sender, counter, nonce);
         uint8_t* tag = ct_tag_out + pt_len;
         uint32_t t0 = now_us();
         bool ok = false;
-        if (exec_mode == CRYPTO_EXEC_WHITEBOX) {
-            if (cipher_suite == SMEP_CIPHER_AES_128_GCM) {
-                ok = SwAes128Gcm::crypt_and_tag_whitebox(slot.vault, nonce, aad, aad_len, pt, pt_len, ct_tag_out, tag);
+        if (cipher_suite == SMEP_CIPHER_AES_128_GCM) {
+            if (exec_mode == CRYPTO_EXEC_HARDWARE) {
+                mbedtls_gcm_context ctx;
+                mbedtls_gcm_init(&ctx);
+                if (mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, slot.key.bytes, 128) == 0) {
+                    ok = (mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_ENCRYPT, pt_len,
+                                                    nonce, 12, aad, aad_len, pt, ct_tag_out, 16, tag) == 0);
+                }
+                mbedtls_gcm_free(&ctx);
             } else {
-                ok = SwChaCha20Poly1305::encrypt_and_tag_whitebox(slot.vault, SwAes128Gcm::SBOX, nonce, aad, aad_len, pt, pt_len, ct_tag_out, tag);
+                ok = SwAes128Gcm::crypt_and_tag(slot.key.bytes, nonce, aad, aad_len, pt, pt_len, ct_tag_out, tag);
             }
         } else {
-            uint8_t k[32];
-            slot.vault.export_key(k);
-            if (cipher_suite == SMEP_CIPHER_AES_128_GCM) {
-                if (exec_mode == CRYPTO_EXEC_HARDWARE) {
-                    mbedtls_gcm_context ctx;
-                    mbedtls_gcm_init(&ctx);
-                    if (mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, k, 128) == 0) {
-                        ok = (mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_ENCRYPT, pt_len,
-                                                        nonce, 12, aad, aad_len, pt, ct_tag_out, 16, tag) == 0);
-                    }
-                    mbedtls_gcm_free(&ctx);
-                } else {
-                    ok = SwAes128Gcm::crypt_and_tag(k, nonce, aad, aad_len, pt, pt_len, ct_tag_out, tag);
-                }
-            } else {
-                ok = SwChaCha20Poly1305::encrypt_and_tag(k, nonce, aad, aad_len, pt, pt_len, ct_tag_out, tag);
-            }
-            wipe(k, sizeof(k));
+            ok = SwChaCha20Poly1305::encrypt_and_tag(slot.key.bytes, nonce, aad, aad_len, pt, pt_len, ct_tag_out, tag);
         }
         last_encrypt_us = now_us() - t0;
         return ok;
     }
 
-    bool aead_decrypt_with_slot(CausalVaultSlot& slot, uint8_t sender, uint64_t counter,
+    bool aead_decrypt_with_slot(CausalKeySlot& slot, uint8_t sender, uint64_t counter,
                                 const uint8_t* aad, size_t aad_len,
                                 const uint8_t* ct_tag, size_t ct_tag_len,
                                 uint8_t* pt_out, size_t* pt_len_out) {
-        if (ct_tag_len < 16) return false;
+        if (!slot.key.valid || ct_tag_len < 16) return false;
         size_t clen = ct_tag_len - 16;
         const uint8_t* tag = ct_tag + clen;
         uint8_t nonce[12];
         build_nonce(slot.key_salt, sender, counter, nonce);
         uint32_t t0 = now_us();
         bool ok = false;
-        if (exec_mode == CRYPTO_EXEC_WHITEBOX) {
-            if (cipher_suite == SMEP_CIPHER_AES_128_GCM) {
-                ok = SwAes128Gcm::auth_decrypt_whitebox(slot.vault, nonce, aad, aad_len, ct_tag, clen, tag, pt_out);
+        if (cipher_suite == SMEP_CIPHER_AES_128_GCM) {
+            if (exec_mode == CRYPTO_EXEC_HARDWARE) {
+                mbedtls_gcm_context ctx;
+                mbedtls_gcm_init(&ctx);
+                if (mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, slot.key.bytes, 128) == 0) {
+                    ok = (mbedtls_gcm_auth_decrypt(&ctx, clen, nonce, 12,
+                                                   aad, aad_len, tag, 16, ct_tag, pt_out) == 0);
+                }
+                mbedtls_gcm_free(&ctx);
             } else {
-                ok = SwChaCha20Poly1305::auth_decrypt_whitebox(slot.vault, SwAes128Gcm::SBOX, nonce, aad, aad_len, ct_tag, clen, tag, pt_out);
+                ok = SwAes128Gcm::auth_decrypt(slot.key.bytes, nonce, aad, aad_len, ct_tag, clen, tag, pt_out);
             }
         } else {
-            uint8_t k[32];
-            slot.vault.export_key(k);
-            if (cipher_suite == SMEP_CIPHER_AES_128_GCM) {
-                if (exec_mode == CRYPTO_EXEC_HARDWARE) {
-                    mbedtls_gcm_context ctx;
-                    mbedtls_gcm_init(&ctx);
-                    if (mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, k, 128) == 0) {
-                        ok = (mbedtls_gcm_auth_decrypt(&ctx, clen, nonce, 12,
-                                                       aad, aad_len, tag, 16, ct_tag, pt_out) == 0);
-                    }
-                    mbedtls_gcm_free(&ctx);
-                } else {
-                    ok = SwAes128Gcm::auth_decrypt(k, nonce, aad, aad_len, ct_tag, clen, tag, pt_out);
-                }
-            } else {
-                ok = SwChaCha20Poly1305::auth_decrypt(k, nonce, aad, aad_len, ct_tag, clen, tag, pt_out);
-            }
-            wipe(k, sizeof(k));
+            ok = SwChaCha20Poly1305::auth_decrypt(slot.key.bytes, nonce, aad, aad_len, ct_tag, clen, tag, pt_out);
         }
         *pt_len_out = ok ? clen : 0;
         if (!ok) wipe(pt_out, clen);

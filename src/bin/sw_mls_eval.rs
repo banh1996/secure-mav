@@ -689,7 +689,7 @@ fn main() {
     assert_eq!(ev_ack.status, 3);
     assert!(!ev_ack.in_group);
     println!(
-        "  [Window Expiry >W=3] PASS: Ep 0 vs Ep 4 -> OUT_OF_WINDOW (status=2) & SWM6 wiped KeyVault (in_group={})",
+        "  [Window Expiry >W=3] PASS: Ep 0 vs Ep 4 -> OUT_OF_WINDOW (status=2) & SWM6 zeroized group keys (in_group={})",
         ev_ack.in_group
     );
     println!(

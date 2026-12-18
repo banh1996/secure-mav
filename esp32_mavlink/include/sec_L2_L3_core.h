@@ -6,8 +6,8 @@
 #include "esp_timer.h"
 #include "mbedtls/gcm.h"
 #include "mbedtls/sha256.h"
-#include "esp32_whitebox_vault.h"
 #include "mbedtls/platform_util.h"
+#include "esp_system.h"
 
 // Clear transient raw keys and schedules on every return path.
 struct SmepScopedWipe {
@@ -18,6 +18,33 @@ struct SmepScopedWipe {
     SmepScopedWipe& operator=(const SmepScopedWipe&) = delete;
 };
 
+// Standard zeroizing 32-byte key/seed container (no RAM obfuscation; relies on
+// platform hardware root-of-trust such as Secure Boot v2, Flash Encryption, and JTAG_DISABLE).
+struct KeySlot32 {
+    uint8_t  bytes[32]      = {};
+    bool     valid          = false;
+    uint32_t rotation_count = 0;
+
+    ~KeySlot32() { clear(); }
+
+    void set(const uint8_t raw[32]) {
+        memcpy(bytes, raw, 32);
+        valid = true;
+        rotation_count++;
+    }
+
+    bool copy_out(uint8_t out[32]) const {
+        if (!valid) return false;
+        memcpy(out, bytes, 32);
+        return true;
+    }
+
+    void clear() {
+        mbedtls_platform_zeroize(bytes, sizeof(bytes));
+        valid = false;
+    }
+};
+
 // ============================================================================
 // PROTOCOL-AGNOSTIC SECURITY CORE CONSTANTS (LAYER 2 / LAYER 3 / LAYER 7)
 // ============================================================================
@@ -25,11 +52,10 @@ static const size_t SEC_CORE_TAG_LEN        = 16; // 128-bit Poly1305 / AES-GCM 
 static const size_t SEC_CORE_HEADER_LEN     = 10; // SessionID (2B BE) + Counter (8B BE)
 static const size_t SEC_CORE_MAX_AAD_LEN    = 64; // Flexible AAD size for L2 MAC / L3 IP / L7 MAVLink
 
-// Cryptographic Execution & Key-Protection Modes on ESP32:
+// Cryptographic Execution Modes on ESP32 / ESP32-C3 / ESP32-S3:
 enum CryptoExecMode : uint8_t {
-    CRYPTO_EXEC_SOFTWARE = 0, // Software path with transient extracted key
-    CRYPTO_EXEC_HARDWARE = 1, // ESP32 On-Chip Hardware Accelerator (DPORT_AES)
-    CRYPTO_EXEC_WHITEBOX = 2  // Experimental distributed key shares and masked AES
+    CRYPTO_EXEC_SOFTWARE = 0, // Constant-time software ARX (ChaCha20-Poly1305) or SW AES-128-GCM
+    CRYPTO_EXEC_HARDWARE = 1  // ESP32 On-Chip Hardware AES Accelerator (mbedTLS HW AES-GCM)
 };
 
 // Supported AEAD Cipher Suites (Applicable across Layer 2, Layer 3, and Layer 7):
@@ -39,7 +65,7 @@ enum SmepCipherSuite : uint8_t {
 };
 
 // ============================================================================
-// 1A. CHACHA20-POLY1305 ENGINE (STANDARD RAM & 6-LAYER WHITE-BOX)
+// 1A. CHACHA20-POLY1305 ENGINE (IETF RFC 8439 CONSTANT-TIME ARX)
 // ============================================================================
 namespace SwChaCha20Poly1305 {
 
@@ -92,76 +118,6 @@ static void chacha20_block(const uint8_t key[32], uint32_t counter, const uint8_
     }
 }
 
-// Experimental ChaCha20 path: shuffled shares reconstruct transient state words.
-// State arrays are cleared on return; register-only placement is not guaranteed.
-static void chacha20_block_whitebox(
-    const Esp32WhiteBoxVault& vault,
-    uint32_t counter,
-    const uint8_t nonce[12],
-    uint8_t out[64]
-) {
-    uint32_t st[16];
-    SmepScopedWipe wipe_st(st,sizeof(st));
-    st[0]  = 0x61707865;
-    st[1]  = 0x3320646e;
-    st[2]  = 0x79622d32;
-    st[3]  = 0x6b206574;
-    st[12] = counter;
-    st[13] = load32_le(nonce + 0);
-    st[14] = load32_le(nonce + 4);
-    st[15] = load32_le(nonce + 8);
-
-    uint32_t blind[8];
-    uint8_t exec_order[8] = {0, 1, 2, 3, 4, 5, 6, 7};
-    Esp32WhiteBoxVault::trng_shuffle_8(exec_order);
-    uint32_t b_seed = Esp32WhiteBoxVault::hw_trng_u32();
-
-    for (int i = 0; i < 8; i++) {
-        uint8_t w = exec_order[i];
-        uint32_t b = b_seed ^ ((uint32_t)w * 0x85EBCA6BU);
-        blind[w] = b;
-        st[4 + w] = b ^ vault.get_share_word(0, w) ^ vault.get_share_word(2, w);
-    }
-
-    Esp32WhiteBoxVault::trng_shuffle_8(exec_order);
-    uint32_t base_hw = vault.compute_silicon_and_code_base();
-    uint32_t x[16];
-    SmepScopedWipe wipe_x(x,sizeof(x));
-    x[0] = st[0]; x[1] = st[1]; x[2] = st[2]; x[3] = st[3];
-    x[12] = st[12]; x[13] = st[13]; x[14] = st[14]; x[15] = st[15];
-
-    for (int i = 0; i < 8; i++) {
-        uint8_t w = exec_order[i];
-        uint32_t s1_s3_hw = vault.get_share_word(1, w) ^
-                            vault.get_share_word(3, w) ^
-                            Esp32WhiteBoxVault::derive_word_binding(base_hw, w);
-        uint32_t unblinded_word = (st[4 + w] ^ s1_s3_hw) ^ blind[w];
-        st[4 + w] = unblinded_word;
-        x[4 + w]  = unblinded_word;
-    }
-
-    for (int i = 0; i < 10; i++) {
-        CHACHA20_QR(x[0], x[4], x[8],  x[12]);
-        CHACHA20_QR(x[1], x[5], x[9],  x[13]);
-        CHACHA20_QR(x[2], x[6], x[10], x[14]);
-        CHACHA20_QR(x[3], x[7], x[11], x[15]);
-        CHACHA20_QR(x[0], x[5], x[10], x[15]);
-        CHACHA20_QR(x[1], x[6], x[11], x[12]);
-        CHACHA20_QR(x[2], x[7], x[8],  x[13]);
-        CHACHA20_QR(x[3], x[4], x[9],  x[14]);
-    }
-    for (int i = 0; i < 16; i++) {
-        store32_le(out + i * 4, x[i] + st[i]);
-    }
-
-    volatile uint32_t* vst = (volatile uint32_t*)st;
-    volatile uint32_t* vx  = (volatile uint32_t*)x;
-    for (int i = 0; i < 16; i++) {
-        vst[i] = 0;
-        vx[i]  = 0;
-    }
-}
-
 static void chacha20_xor(const uint8_t key[32], uint32_t initial_counter, const uint8_t nonce[12],
                          const uint8_t* in, size_t len, uint8_t* out) {
     uint8_t block[64];
@@ -175,29 +131,6 @@ static void chacha20_xor(const uint8_t key[32], uint32_t initial_counter, const 
         }
         offset += chunk;
     }
-}
-
-static void chacha20_xor_whitebox(
-    const Esp32WhiteBoxVault& vault,
-    uint32_t initial_counter,
-    const uint8_t nonce[12],
-    const uint8_t* in,
-    size_t len,
-    uint8_t* out
-) {
-    uint8_t block[64];
-    uint32_t cnt = initial_counter;
-    size_t offset = 0;
-    while (offset < len) {
-        chacha20_block_whitebox(vault, cnt++, nonce, block);
-        size_t chunk = (len - offset < 64) ? (len - offset) : 64;
-        for (size_t i = 0; i < chunk; i++) {
-            out[offset + i] = in[offset + i] ^ block[i];
-        }
-        offset += chunk;
-    }
-    volatile uint8_t* vb = (volatile uint8_t*)block;
-    for (int i = 0; i < 64; i++) vb[i] = 0;
 }
 
 // Poly1305 (26-bit limb radix-2^26 implementation per RFC 8439)
@@ -365,85 +298,10 @@ static bool auth_decrypt(
     return true;
 }
 
-static bool encrypt_and_tag_whitebox(
-    Esp32WhiteBoxVault& vault,
-    const uint8_t sbox_ref[256],
-    const uint8_t nonce[12],
-    const uint8_t* aad, size_t aad_len,
-    const uint8_t* input, size_t length,
-    uint8_t* output,
-    uint8_t tag[16]
-) {
-    uint8_t poly_key[64];
-    SmepScopedWipe wipe_poly_key(poly_key,sizeof(poly_key));
-    chacha20_block_whitebox(vault, 0, nonce, poly_key);
-
-    chacha20_xor_whitebox(vault, 1, nonce, input, length, output);
-
-    Poly1305State st;
-    poly1305_init(&st, poly_key);
-    poly1305_update_padded(&st, aad, aad_len);
-    poly1305_update_padded(&st, output, length);
-
-    uint8_t len_block[16] = {0};
-    store32_le(len_block + 0, (uint32_t)aad_len);
-    store32_le(len_block + 8, (uint32_t)length);
-    poly1305_blocks(&st, len_block, 16);
-    poly1305_finish(&st, tag);
-
-    volatile uint8_t* vp = (volatile uint8_t*)poly_key;
-    for (int i = 0; i < 64; i++) vp[i] = 0;
-    (void)sbox_ref;
-    vault.remask_key_shares_fast();
-    return true;
-}
-
-static bool auth_decrypt_whitebox(
-    Esp32WhiteBoxVault& vault,
-    const uint8_t sbox_ref[256],
-    const uint8_t nonce[12],
-    const uint8_t* aad, size_t aad_len,
-    const uint8_t* input, size_t length,
-    const uint8_t tag[16],
-    uint8_t* output
-) {
-    uint8_t poly_key[64];
-    SmepScopedWipe wipe_poly_key(poly_key,sizeof(poly_key));
-    chacha20_block_whitebox(vault, 0, nonce, poly_key);
-
-    Poly1305State st;
-    poly1305_init(&st, poly_key);
-    poly1305_update_padded(&st, aad, aad_len);
-    poly1305_update_padded(&st, input, length);
-
-    uint8_t len_block[16] = {0};
-    store32_le(len_block + 0, (uint32_t)aad_len);
-    store32_le(len_block + 8, (uint32_t)length);
-    poly1305_blocks(&st, len_block, 16);
-
-    uint8_t calc_tag[16];
-    poly1305_finish(&st, calc_tag);
-
-    volatile uint8_t* vp = (volatile uint8_t*)poly_key;
-    for (int i = 0; i < 64; i++) vp[i] = 0;
-    (void)sbox_ref;
-
-    uint8_t diff = 0;
-    for (int i = 0; i < 16; i++) diff |= (calc_tag[i] ^ tag[i]);
-    if (diff != 0) {
-        vault.remask_key_shares_fast();
-        return false;
-    }
-
-    chacha20_xor_whitebox(vault, 1, nonce, input, length, output);
-    vault.remask_key_shares_fast();
-    return true;
-}
-
 } // namespace SwChaCha20Poly1305
 
 // ============================================================================
-// 1B. AES-128-GCM ENGINE (STANDARD SW, HW DPORT_AES & 6-LAYER WHITE-BOX)
+// 1B. AES-128-GCM ENGINE (STANDARD SW & HW ACCELERATED)
 // ============================================================================
 namespace SwAes128Gcm {
 
@@ -522,59 +380,6 @@ static void aes128_encrypt_block_sw(const uint8_t round_keys[176], const uint8_t
         for (int i = 0; i < 16; i++) state[i] ^= rk[i];
     }
     memcpy(out, state, 16);
-}
-
-// 6-Layer White-Box AES-128 Block Cipher (2-Share Masked Round Keys + Dynamic RAM S-Box)
-// State remains masked throughout all 10 rounds; RK^(0) and RK^(1) are never combined!
-static void aes128_encrypt_block_whitebox(
-    const Esp32WhiteBoxVault& vault,
-    const uint8_t in[16],
-    uint8_t out[16]
-) {
-    uint8_t state[16];
-    const uint8_t m_in  = vault.sbox_mask_in;
-    const uint8_t m_out = vault.sbox_mask_out;
-    const uint8_t m_transition = m_out ^ m_in;
-
-    for (int i = 0; i < 16; i++) {
-        state[i] = ((in[i] ^ m_in) ^ vault.aes_rk_share0[i]) ^ vault.aes_rk_share1[i];
-    }
-
-    for (int round = 1; round <= 10; round++) {
-        for (int i = 0; i < 16; i++) {
-            state[i] = vault.masked_sbox[state[i]];
-        }
-
-        uint8_t t;
-        t = state[1]; state[1] = state[5]; state[5] = state[9]; state[9] = state[13]; state[13] = t;
-        t = state[2]; state[2] = state[10]; state[10] = t;
-        t = state[6]; state[6] = state[14]; state[14] = t;
-        t = state[15]; state[15] = state[11]; state[11] = state[7]; state[7] = state[3]; state[3] = t;
-
-        if (round < 10) {
-            for (int c = 0; c < 4; c++) {
-                int idx = c * 4;
-                uint8_t a0 = state[idx], a1 = state[idx+1], a2 = state[idx+2], a3 = state[idx+3];
-                uint8_t tm = a0 ^ a1 ^ a2 ^ a3;
-                uint8_t u  = a0;
-                state[idx]   ^= tm ^ xtime(a0 ^ a1);
-                state[idx+1] ^= tm ^ xtime(a1 ^ a2);
-                state[idx+2] ^= tm ^ xtime(a2 ^ a3);
-                state[idx+3] ^= tm ^ xtime(a3 ^ u);
-            }
-        }
-
-        const uint8_t* rk0 = &vault.aes_rk_share0[round * 16];
-        const uint8_t* rk1 = &vault.aes_rk_share1[round * 16];
-        uint8_t mask_corr = (round < 10) ? m_transition : m_out;
-        for (int i = 0; i < 16; i++) {
-            state[i] = ((state[i] ^ rk0[i]) ^ mask_corr) ^ rk1[i];
-        }
-    }
-
-    memcpy(out, state, 16);
-    volatile uint8_t* vs = (volatile uint8_t*)state;
-    for (int i = 0; i < 16; i++) vs[i] = 0;
 }
 
 static void gf128_mul(const uint8_t x[16], const uint8_t y[16], uint8_t z[16]) {
@@ -732,115 +537,6 @@ static bool auth_decrypt(
     return true;
 }
 
-static bool crypt_and_tag_whitebox(
-    Esp32WhiteBoxVault& vault,
-    const uint8_t nonce[12],
-    const uint8_t* aad, size_t aad_len,
-    const uint8_t* input, size_t length,
-    uint8_t* output,
-    uint8_t tag[16]
-) {
-    uint8_t zero_block[16] = {0};
-    uint8_t h[16];
-    aes128_encrypt_block_whitebox(vault, zero_block, h);
-
-    uint8_t j0[16] = {0};
-    memcpy(j0, nonce, 12);
-    j0[15] = 1;
-
-    uint8_t cb[16];
-    memcpy(cb, j0, 16);
-    uint8_t ek[16];
-    size_t offset = 0;
-    while (offset < length) {
-        inc32(cb);
-        aes128_encrypt_block_whitebox(vault, cb, ek);
-        size_t chunk = (length - offset < 16) ? (length - offset) : 16;
-        for (size_t i = 0; i < chunk; i++) {
-            output[offset + i] = input[offset + i] ^ ek[i];
-        }
-        offset += chunk;
-    }
-
-    uint8_t y[16] = {0};
-    ghash_update(h, aad, aad_len, y);
-    ghash_update(h, output, length, y);
-
-    uint8_t len_block[16] = {0};
-    uint64_t aad_bits = (uint64_t)aad_len * 8ULL;
-    uint64_t ct_bits  = (uint64_t)length * 8ULL;
-    for (int i = 0; i < 8; i++) {
-        len_block[7 - i]  = (uint8_t)(aad_bits >> (i * 8));
-        len_block[15 - i] = (uint8_t)(ct_bits >> (i * 8));
-    }
-    ghash_update(h, len_block, 16, y);
-
-    uint8_t ej0[16];
-    aes128_encrypt_block_whitebox(vault, j0, ej0);
-    for (int i = 0; i < 16; i++) tag[i] = y[i] ^ ej0[i];
-
-    vault.remask_aes_and_shares(SBOX);
-    return true;
-}
-
-static bool auth_decrypt_whitebox(
-    Esp32WhiteBoxVault& vault,
-    const uint8_t nonce[12],
-    const uint8_t* aad, size_t aad_len,
-    const uint8_t* input, size_t length,
-    const uint8_t tag[16],
-    uint8_t* output
-) {
-    uint8_t zero_block[16] = {0};
-    uint8_t h[16];
-    aes128_encrypt_block_whitebox(vault, zero_block, h);
-
-    uint8_t j0[16] = {0};
-    memcpy(j0, nonce, 12);
-    j0[15] = 1;
-
-    uint8_t y[16] = {0};
-    ghash_update(h, aad, aad_len, y);
-    ghash_update(h, input, length, y);
-
-    uint8_t len_block[16] = {0};
-    uint64_t aad_bits = (uint64_t)aad_len * 8ULL;
-    uint64_t ct_bits  = (uint64_t)length * 8ULL;
-    for (int i = 0; i < 8; i++) {
-        len_block[7 - i]  = (uint8_t)(aad_bits >> (i * 8));
-        len_block[15 - i] = (uint8_t)(ct_bits >> (i * 8));
-    }
-    ghash_update(h, len_block, 16, y);
-
-    uint8_t ej0[16];
-    aes128_encrypt_block_whitebox(vault, j0, ej0);
-    uint8_t diff = 0;
-    for (int i = 0; i < 16; i++) {
-        diff |= (uint8_t)((y[i] ^ ej0[i]) ^ tag[i]);
-    }
-    if (diff != 0) {
-        vault.remask_aes_and_shares(SBOX);
-        return false;
-    }
-
-    uint8_t cb[16];
-    memcpy(cb, j0, 16);
-    uint8_t ek[16];
-    size_t offset = 0;
-    while (offset < length) {
-        inc32(cb);
-        aes128_encrypt_block_whitebox(vault, cb, ek);
-        size_t chunk = (length - offset < 16) ? (length - offset) : 16;
-        for (size_t i = 0; i < chunk; i++) {
-            output[offset + i] = input[offset + i] ^ ek[i];
-        }
-        offset += chunk;
-    }
-
-    vault.remask_aes_and_shares(SBOX);
-    return true;
-}
-
 } // namespace SwAes128Gcm
 
 // ============================================================================
@@ -899,14 +595,14 @@ public:
 // Routing (Layer 3), or MAVLink v2 / ROS 2 DDS (Layer 7).
 class SecProtocolCore {
 public:
-    CryptoExecMode      exec_mode    = CRYPTO_EXEC_WHITEBOX;
-    SmepCipherSuite     cipher_suite = SMEP_CIPHER_AES_128_GCM;
+    CryptoExecMode      exec_mode    = CRYPTO_EXEC_SOFTWARE;
+    SmepCipherSuite     cipher_suite = SMEP_CIPHER_CHACHA20_POLY1305;
     uint16_t            session_id   = 0;
     uint32_t            session_salt = 0;
     uint64_t            tx_counter   = 0;
 
-    Esp32WhiteBoxVault  wb_vault{0}; // UAV -> GCS
-    Esp32WhiteBoxVault  rx_vault{1}; // GCS -> UAV
+    KeySlot32           tx_key_slot;
+    KeySlot32           rx_key_slot;
     SmepAntiReplay      rx_replay_filter;
     bool session_active = false;
     bool benchmark_only = false;
@@ -919,15 +615,15 @@ public:
 
     void clear_session() {
         session_active = false;
-        wb_vault.clear(); rx_vault.clear();
+        tx_key_slot.clear(); rx_key_slot.clear();
         rx_replay_filter.reset();
         tx_counter = 0; session_id = 0; session_salt = 0;
     }
     void install_session(const uint8_t tx_key[32], const uint8_t rx_key[32],
                          uint16_t sid, uint32_t salt, SmepCipherSuite suite) {
         clear_session();
-        wb_vault.seal_key(tx_key, SwAes128Gcm::SBOX, SwAes128Gcm::RCON);
-        rx_vault.seal_key(rx_key, SwAes128Gcm::SBOX, SwAes128Gcm::RCON);
+        tx_key_slot.set(tx_key);
+        rx_key_slot.set(rx_key);
         session_id = sid; session_salt = salt; cipher_suite = suite;
         session_active = true;
     }
@@ -940,11 +636,9 @@ public:
     }
 
     const char* mode_name() const {
-        switch (exec_mode) {
-            case CRYPTO_EXEC_HARDWARE: return "HARDWARE (ESP32 DPORT_AES)";
-            case CRYPTO_EXEC_WHITEBOX: return "WHITEBOX-6L (4-Bank RAM Vault)";
-            default:                   return "SOFTWARE (Transient Key)";
-        }
+        return (exec_mode == CRYPTO_EXEC_HARDWARE)
+                   ? "HARDWARE (ESP32 HW AES-GCM)"
+                   : "SOFTWARE (Constant-Time ARX / SW AES)";
     }
 
     const char* cipher_name() const {
@@ -970,20 +664,8 @@ public:
         size_t pt_len,
         uint8_t* ciphertext_and_tag
     ) {
-        if (!session_active) return false;
+        if (!session_active || !tx_key_slot.valid) return false;
         uint64_t t0 = esp_timer_get_time();
-        uint8_t transient_key[32] = {};
-        mbedtls_gcm_context hw_gcm_ctx;
-        mbedtls_gcm_init(&hw_gcm_ctx);
-        if (exec_mode != CRYPTO_EXEC_WHITEBOX) {
-            wb_vault.export_key(transient_key);
-            if (exec_mode == CRYPTO_EXEC_HARDWARE && cipher_suite == SMEP_CIPHER_AES_128_GCM &&
-                mbedtls_gcm_setkey(&hw_gcm_ctx, MBEDTLS_CIPHER_ID_AES, transient_key, 128) != 0) {
-                mbedtls_platform_zeroize(transient_key, sizeof(transient_key));
-                mbedtls_gcm_free(&hw_gcm_ctx);
-                return false;
-            }
-        }
         uint8_t nonce[12];
         construct_nonce(session_salt, counter, nonce);
         uint8_t* tag_ptr = ciphertext_and_tag + pt_len;
@@ -992,38 +674,29 @@ public:
 
         if (cipher_suite == SMEP_CIPHER_AES_128_GCM) {
             if (exec_mode == CRYPTO_EXEC_HARDWARE) {
-                ok = (mbedtls_gcm_crypt_and_tag(
-                          &hw_gcm_ctx, MBEDTLS_GCM_ENCRYPT, pt_len,
-                          nonce, 12, aad, aad_len,
-                          plaintext, ciphertext_and_tag,
-                          SEC_CORE_TAG_LEN, tag_ptr) == 0);
-            } else if (exec_mode == CRYPTO_EXEC_WHITEBOX) {
-                ok = SwAes128Gcm::crypt_and_tag_whitebox(
-                    wb_vault, nonce, aad, aad_len,
-                    plaintext, pt_len, ciphertext_and_tag, tag_ptr
-                );
+                mbedtls_gcm_context hw_gcm_ctx;
+                mbedtls_gcm_init(&hw_gcm_ctx);
+                if (mbedtls_gcm_setkey(&hw_gcm_ctx, MBEDTLS_CIPHER_ID_AES, tx_key_slot.bytes, 128) == 0) {
+                    ok = (mbedtls_gcm_crypt_and_tag(
+                              &hw_gcm_ctx, MBEDTLS_GCM_ENCRYPT, pt_len,
+                              nonce, 12, aad, aad_len,
+                              plaintext, ciphertext_and_tag,
+                              SEC_CORE_TAG_LEN, tag_ptr) == 0);
+                }
+                mbedtls_gcm_free(&hw_gcm_ctx);
             } else {
                 ok = SwAes128Gcm::crypt_and_tag(
-                    transient_key, nonce, aad, aad_len,
+                    tx_key_slot.bytes, nonce, aad, aad_len,
                     plaintext, pt_len, ciphertext_and_tag, tag_ptr
                 );
             }
         } else {
-            if (exec_mode == CRYPTO_EXEC_WHITEBOX) {
-                ok = SwChaCha20Poly1305::encrypt_and_tag_whitebox(
-                    wb_vault, SwAes128Gcm::SBOX, nonce, aad, aad_len,
-                    plaintext, pt_len, ciphertext_and_tag, tag_ptr
-                );
-            } else {
-                ok = SwChaCha20Poly1305::encrypt_and_tag(
-                    transient_key, nonce, aad, aad_len,
-                    plaintext, pt_len, ciphertext_and_tag, tag_ptr
-                );
-            }
+            ok = SwChaCha20Poly1305::encrypt_and_tag(
+                tx_key_slot.bytes, nonce, aad, aad_len,
+                plaintext, pt_len, ciphertext_and_tag, tag_ptr
+            );
         }
 
-        mbedtls_platform_zeroize(transient_key, sizeof(transient_key));
-        mbedtls_gcm_free(&hw_gcm_ctx);
         last_encrypt_us = (uint32_t)(esp_timer_get_time() - t0);
         return ok;
     }
@@ -1041,20 +714,8 @@ public:
         size_t pt_len = ct_and_tag_len - SEC_CORE_TAG_LEN;
         const uint8_t* tag_ptr = ciphertext_and_tag + pt_len;
 
-        if (!session_active) return false;
+        if (!session_active || !rx_key_slot.valid) return false;
         uint64_t t0 = esp_timer_get_time();
-        uint8_t transient_key[32] = {};
-        mbedtls_gcm_context hw_gcm_ctx;
-        mbedtls_gcm_init(&hw_gcm_ctx);
-        if (exec_mode != CRYPTO_EXEC_WHITEBOX) {
-            rx_vault.export_key(transient_key);
-            if (exec_mode == CRYPTO_EXEC_HARDWARE && cipher_suite == SMEP_CIPHER_AES_128_GCM &&
-                mbedtls_gcm_setkey(&hw_gcm_ctx, MBEDTLS_CIPHER_ID_AES, transient_key, 128) != 0) {
-                mbedtls_platform_zeroize(transient_key, sizeof(transient_key));
-                mbedtls_gcm_free(&hw_gcm_ctx);
-                return false;
-            }
-        }
         uint8_t nonce[12];
         construct_nonce(session_salt, counter, nonce);
 
@@ -1062,39 +723,30 @@ public:
 
         if (cipher_suite == SMEP_CIPHER_AES_128_GCM) {
             if (exec_mode == CRYPTO_EXEC_HARDWARE) {
-                ok = (mbedtls_gcm_auth_decrypt(
-                          &hw_gcm_ctx, pt_len, nonce, 12,
-                          aad, aad_len, tag_ptr, SEC_CORE_TAG_LEN,
-                          ciphertext_and_tag, plaintext_out) == 0);
-            } else if (exec_mode == CRYPTO_EXEC_WHITEBOX) {
-                ok = SwAes128Gcm::auth_decrypt_whitebox(
-                    rx_vault, nonce, aad, aad_len,
-                    ciphertext_and_tag, pt_len, tag_ptr, plaintext_out
-                );
+                mbedtls_gcm_context hw_gcm_ctx;
+                mbedtls_gcm_init(&hw_gcm_ctx);
+                if (mbedtls_gcm_setkey(&hw_gcm_ctx, MBEDTLS_CIPHER_ID_AES, rx_key_slot.bytes, 128) == 0) {
+                    ok = (mbedtls_gcm_auth_decrypt(
+                              &hw_gcm_ctx, pt_len, nonce, 12,
+                              aad, aad_len, tag_ptr, SEC_CORE_TAG_LEN,
+                              ciphertext_and_tag, plaintext_out) == 0);
+                }
+                mbedtls_gcm_free(&hw_gcm_ctx);
             } else {
                 ok = SwAes128Gcm::auth_decrypt(
-                    transient_key, nonce, aad, aad_len,
+                    rx_key_slot.bytes, nonce, aad, aad_len,
                     ciphertext_and_tag, pt_len, tag_ptr, plaintext_out
                 );
             }
         } else {
-            if (exec_mode == CRYPTO_EXEC_WHITEBOX) {
-                ok = SwChaCha20Poly1305::auth_decrypt_whitebox(
-                    rx_vault, SwAes128Gcm::SBOX, nonce, aad, aad_len,
-                    ciphertext_and_tag, pt_len, tag_ptr, plaintext_out
-                );
-            } else {
-                ok = SwChaCha20Poly1305::auth_decrypt(
-                    transient_key, nonce, aad, aad_len,
-                    ciphertext_and_tag, pt_len, tag_ptr, plaintext_out
-                );
-            }
+            ok = SwChaCha20Poly1305::auth_decrypt(
+                rx_key_slot.bytes, nonce, aad, aad_len,
+                ciphertext_and_tag, pt_len, tag_ptr, plaintext_out
+            );
         }
 
         *pt_len_out = ok ? pt_len : 0;
         if (!ok) mbedtls_platform_zeroize(plaintext_out, pt_len);
-        mbedtls_platform_zeroize(transient_key, sizeof(transient_key));
-        mbedtls_gcm_free(&hw_gcm_ctx);
         last_decrypt_us = (uint32_t)(esp_timer_get_time() - t0);
         return ok;
     }

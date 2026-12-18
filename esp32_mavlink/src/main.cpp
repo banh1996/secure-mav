@@ -32,7 +32,13 @@
 #define BEEKEM_DEFAULT_LEAVES 8
 #endif
 #ifndef LED_BUILTIN
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+#define LED_BUILTIN 8
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+#define LED_BUILTIN 48
+#else
 #define LED_BUILTIN 2
+#endif
 #endif
 
 // ============================================================================
@@ -87,7 +93,7 @@ static void on_espnow_recv(const uint8_t* /*mac*/, const uint8_t* data, int len)
 #endif
 
 // ============================================================================
-// 2. BEEKEM LEAF ENGINE (10-ARENA KEYVAULT) + PARTITION HYSTERESIS TRACKER
+// 2. BEEKEM LEAF ENGINE (SEED-ONLY EXPANSION) + PARTITION HYSTERESIS TRACKER
 // ============================================================================
 static BeeKem::BeeKemLeaf            bk_leaf;
 static BeeKem::Reassembler           bk_reasm;
@@ -142,14 +148,17 @@ void send_bka9_ack(const IPAddress& ip, uint16_t port, uint8_t status,
     BeeKem::put_u32_be(ack + 24, total_us);
     BeeKem::put_u32_be(ack + 28, verify_us);
     BeeKem::put_u32_be(ack + 32, kem_us);
-    BeeKem::put_u32_be(ack + 36, bk_leaf.total_vault_generations());
+    BeeKem::put_u32_be(ack + 36, bk_leaf.total_key_rotations());
     memcpy(ack + 40, bk_leaf.cached_tree_hash, 8);
     send_raw(ip, port, ack, sizeof(ack));
 }
 #else
 void send_espnow_raw(const uint8_t* data, size_t len) {
     if (len == 0 || len > 250) return;
-    esp_now_send(ESPNOW_BROADCAST_MAC, data, len);
+    esp_err_t err = esp_now_send(ESPNOW_BROADCAST_MAC, data, len);
+    if (err != ESP_OK) {
+        Serial.printf("[ESPNOW TX ERR] err=%d len=%u\r\n", (int)err, (unsigned)len);
+    }
 }
 
 // 2x Jittered Broadcast Repetition for unacknowledged ESP-NOW control frames!
@@ -197,17 +206,17 @@ bool boot_init_beekem(uint16_t gid, size_t n_leaves, size_t my_leaf,
                                       ? "PQ-Hybrid(ML-KEM-512+X25519)"
                                       : "Classical(X25519)");
         Serial.printf(
-            "[BEEKEM INIT] N=%u Leaf=#%u Mode=%s | TreeRAM=%u B (PQ_EK=%u B, IdleDK=0 B) | Init=%.2f ms | VaultGen=#%u | FreeHeap=%u B\r\n",
+            "[BEEKEM INIT] N=%u Leaf=#%u Mode=%s | TreeRAM=%u B (PQ_EK=%u B, IdleDK=0 B) | Init=%.2f ms | KeyRot=#%u | FreeHeap=%u B\r\n",
             (unsigned)bk_leaf.num_leaves, (unsigned)bk_leaf.leaf_idx,
             mstr,
             (unsigned)bk_leaf.active_tree_ram_bytes(),
             (unsigned)bk_leaf.active_pq_ek_bytes(),
             bk_leaf.last_init_us / 1000.0f,
-            bk_leaf.total_vault_generations(),
+            bk_leaf.total_key_rotations(),
             (unsigned)ESP.getFreeHeap()
         );
     } else {
-        Serial.println("[BEEKEM ERROR] Failed to initialize BeeKEM Ratchet Tree & 10-Arena KeyVault!");
+        Serial.println("[BEEKEM ERROR] Failed to initialize BeeKEM Ratchet Tree!");
     }
     return ok;
 }
@@ -302,24 +311,32 @@ void handle_beekem_control(
         BeeKem::ApplyStatus st = bk_leaf.process_op(frame, len, oid);
         if (st == BeeKem::APPLY_OK_DECRYPTED || st == BeeKem::APPLY_OK_NO_KEY) {
             Serial.printf(
-                "[BEEKEM OP] %s | Lamp=%u Heads=%u Conf=%u | V=%.2f ms K=%.2f ms Tot=%.2f ms | VaultGen=#%u\r\n",
+                "[BEEKEM OP] %s | Lamp=%u Heads=%u Conf=%u Rev=0x%04X | V=%.2f ms K=%.2f ms Tot=%.2f ms | TreeHash=%02X%02X%02X%02X%02X%02X%02X%02X | KeyRot=#%u\r\n",
                 (st == BeeKem::APPLY_OK_DECRYPTED) ? "DECRYPTED" : "CROSS_PART_NO_KEY",
                 bk_leaf.lamport, (unsigned)bk_leaf.num_heads,
                 bk_leaf.root_is_conflicted() ? 1 : 0,
+                bk_leaf.revoked_mask,
                 bk_leaf.last_op_verify_us / 1000.0f,
                 bk_leaf.last_op_kem_us / 1000.0f,
                 bk_leaf.last_op_total_us / 1000.0f,
-                bk_leaf.total_vault_generations()
+                bk_leaf.cached_tree_hash[0], bk_leaf.cached_tree_hash[1],
+                bk_leaf.cached_tree_hash[2], bk_leaf.cached_tree_hash[3],
+                bk_leaf.cached_tree_hash[4], bk_leaf.cached_tree_hash[5],
+                bk_leaf.cached_tree_hash[6], bk_leaf.cached_tree_hash[7],
+                bk_leaf.total_key_rotations()
             );
 #if !BEEKEM_TRANSPORT_ESPNOW
             send_bka9_ack(ip, port, (st == BeeKem::APPLY_OK_DECRYPTED) ? 1 : 2,
                           bk_leaf.last_op_total_us, bk_leaf.last_op_verify_us, bk_leaf.last_op_kem_us);
 #else
+            // Immediately synchronize reachability for the verified op author before sponsor election
+            // to prevent dual-sponsor merge races after long pauses.
+            bk_tracker.observe_verified_op(bk_leaf.last_op_author, millis());
             // If we now observe >1 causal heads and are the elected sponsor, schedule jittered Merge!
             if (bk_leaf.num_heads > 1 && pending_merge_at_ms == 0) {
                 uint8_t sp = bk_tracker.elect_sponsor(bk_leaf.num_leaves, bk_leaf.revoked_mask);
                 uint32_t delay_ms = (sp == bk_leaf.leaf_idx) ? (40 + (esp_random() % 60))
-                                                             : (350 + (esp_random() % 200));
+                                                             : (450 + (esp_random() % 250));
                 pending_merge_at_ms = millis() + delay_ms;
             }
 #endif
@@ -339,7 +356,7 @@ void handle_beekem_control(
             send_bka9_ack(ip, port, 3, bk_leaf.last_op_total_us, bk_leaf.last_op_verify_us, 0);
 #endif
         } else if (st == BeeKem::APPLY_REVOKED_SELF) {
-            Serial.println("[BEEKEM REVOKED] Permanent CRDT revocation -> KeyVault WIPED!");
+            Serial.println("[BEEKEM REVOKED] Permanent CRDT revocation -> Group Key Slots ZEROIZED!");
 #if !BEEKEM_TRANSPORT_ESPNOW
             send_bka9_ack(ip, port, 4, bk_leaf.last_op_total_us, bk_leaf.last_op_verify_us, 0);
 #endif
@@ -471,9 +488,9 @@ void handle_incoming_frame(
         );
         if (code == BeeKem::DEC_OK) {
             rx_ok_count++;
-            Serial.printf("[BEEKEM RX] From=#%u KeyID=%02X%02X%02X%02X MsgID=%u Dec=%u us | VaultGen=#%u\r\n",
+            Serial.printf("[BEEKEM RX] From=#%u KeyID=%02X%02X%02X%02X MsgID=%u Dec=%u us | KeyRot=#%u\r\n",
                           sender, kid[0], kid[1], kid[2], kid[3], mid,
-                          bk_leaf.last_decrypt_us, bk_leaf.total_vault_generations());
+                          bk_leaf.last_decrypt_us, bk_leaf.total_key_rotations());
 #if !BEEKEM_TRANSPORT_ESPNOW
             uint8_t reply[280];
             size_t rn = build_heartbeat_wire(reply);
@@ -500,7 +517,7 @@ void handle_incoming_frame(
 // ============================================================================
 void print_status() {
     Serial.println("\r\n================================================================================");
-    Serial.println("   ESP32-D0WD-V3 EMBEDDED PQ-BEEKEM (ML-KEM-512 + X25519 + 10-ARENA KEYVAULT)");
+    Serial.println("   ESP32/C3/S3 EMBEDDED PQ-BEEKEM (ML-KEM-512 + ML-DSA-44 + SEED-ONLY RAM)");
     Serial.println("================================================================================");
     Serial.printf("  * Silicon / Clock    : %s rev %u @ %u MHz (Cores: %u)\r\n",
                   ESP.getChipModel(), ESP.getChipRevision(), ESP.getCpuFreqMHz(), ESP.getChipCores());
@@ -511,7 +528,7 @@ void print_status() {
     Serial.printf("  * ESP32 UDP Endpoint : %s:%u (MAC: %s)\r\n",
                   WiFi.localIP().toString().c_str(), LOCAL_UDP_PORT, WiFi.macAddress().c_str());
 #endif
-    Serial.printf("  * BeeKEM Mode        : %s | Idle Plaintext dk/sk: 0 B (Vaulted Seeds)\r\n",
+    Serial.printf("  * BeeKEM Mode        : %s | Idle dk/sk: 0 B (Seed-Only Expansion)\r\n",
                   (bk_leaf.mode == BeeKem::MODE_PQ_DUAL_TIER)
                       ? "PQ-DualTier (ML-KEM-512 + Tier-1 PQ-HMAC / Tier-2 ML-DSA-44)"
                       : ((bk_leaf.mode == BeeKem::MODE_PQ_HYBRID)
@@ -524,10 +541,128 @@ void print_status() {
                   (unsigned)bk_leaf.num_heads, bk_leaf.root_is_conflicted() ? "YES" : "NO",
                   bk_leaf.revoked_mask, (unsigned)bk_leaf.active_tree_ram_bytes(),
                   (unsigned)bk_leaf.active_pq_ek_bytes());
-    Serial.printf("  * KeyVault / Heap    : 10 Arenas (20,480 B / 4 Banks) | Gen=#%u | FreeHeap=%u B\r\n",
-                  bk_leaf.total_vault_generations(), (unsigned)ESP.getFreeHeap());
-    Serial.println("  * Serial Hotkeys     : [i]=Info  [m]=Toggle PQ/Classical  [b]=500-iter AEAD Bench");
+    Serial.printf("  * TreeHash / KeyID   : TreeHash=%02X%02X%02X%02X%02X%02X%02X%02X | TxKeyID=%02X%02X%02X%02X | RxOK=%u TxOK=%u\r\n",
+                  bk_leaf.cached_tree_hash[0], bk_leaf.cached_tree_hash[1],
+                  bk_leaf.cached_tree_hash[2], bk_leaf.cached_tree_hash[3],
+                  bk_leaf.cached_tree_hash[4], bk_leaf.cached_tree_hash[5],
+                  bk_leaf.cached_tree_hash[6], bk_leaf.cached_tree_hash[7],
+                  bk_leaf.active_tx_op_id[0], bk_leaf.active_tx_op_id[1],
+                  bk_leaf.active_tx_op_id[2], bk_leaf.active_tx_op_id[3],
+                  rx_ok_count, tx_ok_count);
+    Serial.printf("  * KeySlots / Heap    : Seed-Only (0 B idle dk/sk) | KeyRot=#%u | FreeHeap=%u B (Min=%u B)\r\n",
+                  bk_leaf.total_key_rotations(), (unsigned)ESP.getFreeHeap(),
+                  (unsigned)ESP.getMinFreeHeap());
+    Serial.println("  * Serial Hotkeys     : [i]=Info [p]=Snapshot [q]=PQ Bench [b]=AEAD Bench [u]=T1-Upd [r]=T2-Ban#3 [k]=T2-Ban#1 [f]=Fork [x]=Reset");
     Serial.println("================================================================================\r\n");
+}
+
+void run_pq_crypto_microbench() {
+    Serial.printf("\r\n[PQ BENCH START] Chip=%s @ %u MHz | FreeHeap=%u B\r\n",
+                  ESP.getChipModel(), ESP.getCpuFreqMHz(), (unsigned)ESP.getFreeHeap());
+    const int ITERS = 5;
+    uint8_t msg[32];
+    esp_fill_random(msg, sizeof(msg));
+
+    // 1. ML-KEM-512 KeyGen, Encaps, Decaps
+    {
+        uint8_t seed64[MlKem512::SEED_BYTES], m32[32];
+        esp_fill_random(seed64, sizeof(seed64));
+        esp_fill_random(m32, sizeof(m32));
+        uint8_t* ek = new (std::nothrow) uint8_t[MlKem512::EK_BYTES];
+        uint8_t* dk = new (std::nothrow) uint8_t[MlKem512::DK_BYTES];
+        uint8_t* ct = new (std::nothrow) uint8_t[MlKem512::CT_BYTES];
+        uint8_t ss1[32] = {}, ss2[32] = {};
+        if (ek && dk && ct) {
+            uint64_t t_kg = 0, t_enc = 0, t_dec = 0;
+            bool all_ok = true;
+            for (int i = 0; i < ITERS; ++i) {
+                seed64[0] ^= (uint8_t)i;
+                m32[0] ^= (uint8_t)i;
+                uint64_t t0 = esp_timer_get_time();
+                all_ok &= MlKem512::keygen_from_seed(seed64, ek, dk);
+                uint64_t t1 = esp_timer_get_time();
+                all_ok &= MlKem512::encaps_deterministic(ek, m32, ct, ss1);
+                uint64_t t2 = esp_timer_get_time();
+                all_ok &= MlKem512::decaps(dk, ct, ss2);
+                uint64_t t3 = esp_timer_get_time();
+                all_ok &= (memcmp(ss1, ss2, 32) == 0);
+                t_kg += (t1 - t0);
+                t_enc += (t2 - t1);
+                t_dec += (t3 - t2);
+                yield();
+            }
+            Serial.printf("  [ML-KEM-512] (%d iters, ok=%d) KeyGen=%.2f ms | Encaps=%.2f ms | Decaps=%.2f ms | MinHeap=%u B\r\n",
+                          ITERS, all_ok ? 1 : 0,
+                          (t_kg / (float)ITERS) / 1000.0f,
+                          (t_enc / (float)ITERS) / 1000.0f,
+                          (t_dec / (float)ITERS) / 1000.0f,
+                          (unsigned)ESP.getMinFreeHeap());
+        }
+        delete[] ek; delete[] dk; delete[] ct;
+    }
+
+    // 2. ML-DSA-44 KeyGen, Sign (deterministic + seed-only expand+sign), Verify
+    {
+        uint8_t xi[MlDsa44::SEED_BYTES], zero_rnd[32] = {};
+        esp_fill_random(xi, sizeof(xi));
+        uint8_t* pk = new (std::nothrow) uint8_t[MlDsa44::PK_BYTES];
+        uint8_t* sk = new (std::nothrow) uint8_t[MlDsa44::SK_BYTES];
+        uint8_t* sig = new (std::nothrow) uint8_t[MlDsa44::SIG_BYTES];
+        if (pk && sk && sig) {
+            uint64_t t_kg = 0, t_sign = 0, t_ver = 0;
+            bool all_ok = true;
+            for (int i = 0; i < ITERS; ++i) {
+                msg[0] = (uint8_t)(0xA0 + i);
+                uint64_t t0 = esp_timer_get_time();
+                all_ok &= MlDsa44::keygen_from_seed(xi, pk, sk);
+                uint64_t t1 = esp_timer_get_time();
+                all_ok &= MlDsa44::sign_with_rnd(sk, msg, sizeof(msg), zero_rnd, sig);
+                uint64_t t2 = esp_timer_get_time();
+                all_ok &= MlDsa44::verify(pk, msg, sizeof(msg), sig);
+                uint64_t t3 = esp_timer_get_time();
+                t_kg += (t1 - t0);
+                t_sign += (t2 - t1);
+                t_ver += (t3 - t2);
+                yield();
+            }
+            Serial.printf("  [ML-DSA-44 ] (%d iters, ok=%d) KeyGen=%.2f ms | Sign=%.2f ms | SeedExpand+Sign=%.2f ms | Verify=%.2f ms | MinHeap=%u B\r\n",
+                          ITERS, all_ok ? 1 : 0,
+                          (t_kg / (float)ITERS) / 1000.0f,
+                          (t_sign / (float)ITERS) / 1000.0f,
+                          ((t_kg + t_sign) / (float)ITERS) / 1000.0f,
+                          (t_ver / (float)ITERS) / 1000.0f,
+                          (unsigned)ESP.getMinFreeHeap());
+        } else {
+            Serial.println("  [ML-DSA-44 ] OOM allocating pk/sk/sig!");
+        }
+        delete[] pk; delete[] sk; delete[] sig;
+    }
+
+    // 3. Ed25519 Sign & Verify
+    {
+        uint8_t sk[32], pk[32], sig[64];
+        esp_fill_random(sk, sizeof(sk));
+        Ed25519::derivePublicKey(pk, sk);
+        uint64_t t_sign = 0, t_ver = 0;
+        bool all_ok = true;
+        for (int i = 0; i < ITERS; ++i) {
+            msg[0] = (uint8_t)(0x50 + i);
+            uint64_t t0 = esp_timer_get_time();
+            Ed25519::sign(sig, sk, pk, msg, sizeof(msg));
+            uint64_t t1 = esp_timer_get_time();
+            all_ok &= Ed25519::verify(sig, pk, msg, sizeof(msg));
+            uint64_t t2 = esp_timer_get_time();
+            t_sign += (t1 - t0);
+            t_ver += (t2 - t1);
+            yield();
+        }
+        Serial.printf("  [Ed25519   ] (%d iters, ok=%d) Sign=%.2f ms | Verify=%.2f ms\r\n",
+                      ITERS, all_ok ? 1 : 0,
+                      (t_sign / (float)ITERS) / 1000.0f,
+                      (t_ver / (float)ITERS) / 1000.0f);
+    }
+    Serial.printf("[PQ BENCH END] FreeHeap=%u B | MinFreeHeap=%u B\r\n\r\n",
+                  (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap());
 }
 
 void poll_serial() {
@@ -535,6 +670,24 @@ void poll_serial() {
         char c = (char)Serial.read();
         if (c == 'i' || c == 'I' || c == '?') {
             print_status();
+        } else if (c == 'p' || c == 'P') {
+            Serial.printf(
+                "[SNAP] Chip=%s Leaf=#%u Mode=%u InGrp=%u Lamp=%u Heads=%u Conf=%u Rev=0x%04X TreeRAM=%u FreeHeap=%u MinHeap=%u TreeHash=%02X%02X%02X%02X%02X%02X%02X%02X KeyID=%02X%02X%02X%02X RxOK=%u TxOK=%u KeyRot=#%u\r\n",
+                ESP.getChipModel(), (unsigned)bk_leaf.leaf_idx, (unsigned)bk_leaf.mode,
+                bk_leaf.in_group ? 1 : 0, bk_leaf.lamport, (unsigned)bk_leaf.num_heads,
+                bk_leaf.root_is_conflicted() ? 1 : 0, bk_leaf.revoked_mask,
+                (unsigned)bk_leaf.active_tree_ram_bytes(),
+                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
+                bk_leaf.cached_tree_hash[0], bk_leaf.cached_tree_hash[1],
+                bk_leaf.cached_tree_hash[2], bk_leaf.cached_tree_hash[3],
+                bk_leaf.cached_tree_hash[4], bk_leaf.cached_tree_hash[5],
+                bk_leaf.cached_tree_hash[6], bk_leaf.cached_tree_hash[7],
+                bk_leaf.active_tx_op_id[0], bk_leaf.active_tx_op_id[1],
+                bk_leaf.active_tx_op_id[2], bk_leaf.active_tx_op_id[3],
+                rx_ok_count, tx_ok_count, bk_leaf.total_key_rotations()
+            );
+        } else if (c == 'q' || c == 'Q') {
+            run_pq_crypto_microbench();
         } else if (c == 'm' || c == 'M') {
 #if BEEKEM_PROVISIONED
             BeeKem::Mode next_mode = (bk_leaf.mode == BeeKem::MODE_CLASSICAL)
@@ -546,8 +699,62 @@ void poll_serial() {
                              next_mode, bk_leaf.cipher_suite);
             print_status();
 #endif
+        } else if (c == 'x' || c == 'X') {
+#if BEEKEM_PROVISIONED
+            rx_ok_count = 0;
+            tx_ok_count = 0;
+            boot_init_beekem(bk_leaf.group_id, bk_leaf.num_leaves, bk_leaf.leaf_idx,
+                             bk_leaf.mode, bk_leaf.cipher_suite);
+#endif
+        } else if (c == 'u' || c == 'U' || c == 'r' || c == 'R' || c == 'k' || c == 'K' || c == 'f' || c == 'F') {
+#if BEEKEM_PROVISIONED && BEEKEM_TRANSPORT_ESPNOW
+            uint16_t abs_m = bk_tracker.absent_mask(bk_leaf.num_leaves, bk_leaf.revoked_mask);
+            uint16_t rev_m = 0;
+            bool broadcast_now = true;
+            const char* label = "T1-UPDATE";
+            if (c == 'r' || c == 'R') {
+                rev_m = (uint16_t)(1u << 3);
+                label = "T2-REVOKE#3";
+            } else if (c == 'k' || c == 'K') {
+                rev_m = (uint16_t)(1u << 1);
+                label = "T2-REVOKE#1";
+            } else if (c == 'f' || c == 'F') {
+                // Force isolated partition fork: mark all other leaves absent & do NOT send BKO1 now;
+                // 1 Hz BKB1 beacon will advertise the diverged head -> BKQ1 pull -> Conflict -> Auto-Merge!
+                uint16_t all_m = (uint16_t)((1u << bk_leaf.num_leaves) - 1u);
+                abs_m = (uint16_t)(all_m & ~(uint16_t)(1u << bk_leaf.leaf_idx));
+                broadcast_now = false;
+                label = "LOCAL-FORK";
+            }
+            uint8_t rseed[32];
+            esp_fill_random(rseed, sizeof(rseed));
+            uint8_t* out = new (std::nothrow) uint8_t[BeeKem::MAX_OP_BYTES];
+            if (out) {
+                size_t n = bk_leaf.create_update(abs_m, rev_m, rseed, out, BeeKem::MAX_OP_BYTES);
+                if (n > 0) {
+                    Serial.printf(
+                        "[TEST %s] Leaf=#%u | %u B (%u ch) | CreateCPU=%.2f ms | Lamp=%u Heads=%u Rev=0x%04X | TreeHash=%02X%02X%02X%02X%02X%02X%02X%02X | FreeHeap=%u B\r\n",
+                        label, (unsigned)bk_leaf.leaf_idx, (unsigned)n, (unsigned)BeeKem::chunk_count(n),
+                        bk_leaf.last_create_op_us / 1000.0f, bk_leaf.lamport, (unsigned)bk_leaf.num_heads,
+                        bk_leaf.revoked_mask,
+                        bk_leaf.cached_tree_hash[0], bk_leaf.cached_tree_hash[1],
+                        bk_leaf.cached_tree_hash[2], bk_leaf.cached_tree_hash[3],
+                        bk_leaf.cached_tree_hash[4], bk_leaf.cached_tree_hash[5],
+                        bk_leaf.cached_tree_hash[6], bk_leaf.cached_tree_hash[7],
+                        (unsigned)ESP.getFreeHeap()
+                    );
+                    if (broadcast_now) {
+                        send_espnow_chunked(out, n, 2);
+                    }
+                } else {
+                    Serial.printf("[TEST %s] FAILED (n=0, FreeHeap=%u B)\r\n", label, (unsigned)ESP.getFreeHeap());
+                }
+                delete[] out;
+            }
+            BeeKem::wipe(rseed, sizeof(rseed));
+#endif
         } else if (c == 'b' || c == 'B') {
-            bench_engine.begin_benchmark();
+            bench_engine.clear_session();
             bench_engine.run_on_device_benchmark(500);
             bench_engine.clear_session();
 #if BEEKEM_PROVISIONED
@@ -568,7 +775,11 @@ void setup() {
 
 #if BEEKEM_TRANSPORT_ESPNOW
     WiFi.mode(WIFI_STA);
-    WiFi.setSleep(false); // Keep RF TRNG live for 10-Arena KeyVault!
+    WiFi.setSleep(false); // Keep RF hardware TRNG & ESP-NOW RX responsive
+#if defined(CONFIG_IDF_TARGET_ESP32C3)
+    // ESP32-C3 SuperMini ceramic antenna + tiny LDO needs 8.5 dBm TX power to avoid RF distortion/droop.
+    WiFi.setTxPower(WIFI_POWER_8_5dBm);
+#endif
     WiFi.disconnect(false, true);
     esp_wifi_set_channel(BEEKEM_ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE);
     esp_wifi_set_promiscuous(true);
@@ -578,6 +789,7 @@ void setup() {
         esp_now_peer_info_t peer = {};
         memcpy(peer.peer_addr, ESPNOW_BROADCAST_MAC, 6);
         peer.channel = BEEKEM_ESPNOW_CHANNEL;
+        peer.ifidx = WIFI_IF_STA;
         peer.encrypt = false; // Broadcast encryption handled by BeeKEM Group SMEP-BK!
         esp_now_add_peer(&peer);
         Serial.println("[ESPNOW] Initialized Native Broadcast (FF:FF:FF:FF:FF:FF) + RSSI Promiscuous Hook");
@@ -589,7 +801,7 @@ void setup() {
     WiFi.disconnect(true, true);
     delay(200);
     WiFi.mode(WIFI_STA);
-    WiFi.setSleep(false); // Keep RF TRNG live for 10-Arena KeyVault!
+    WiFi.setSleep(false); // Keep RF hardware TRNG & ESP-NOW RX responsive
     WiFi.begin(WIFI_SSID, WIFI_PASS);
     int attempts = 0;
     while (WiFi.status() != WL_CONNECTED && attempts < 50) {
@@ -712,8 +924,15 @@ void loop() {
                 if (out) {
                     size_t n = bk_leaf.create_update(abs_m, 0, rseed, out, BeeKem::MAX_OP_BYTES);
                     if (n > 0) {
-                        Serial.printf("[ESPNOW AUTO-MERGE] Collapsed %u heads -> Broadcast %u B (2x jittered)\r\n",
-                                      (unsigned)bk_leaf.num_heads, (unsigned)n);
+                        Serial.printf(
+                            "[ESPNOW AUTO-MERGE] Collapsed -> Heads=%u | %u B (%u ch) | CreateCPU=%.2f ms | TreeHash=%02X%02X%02X%02X%02X%02X%02X%02X (2x jittered)\r\n",
+                            (unsigned)bk_leaf.num_heads, (unsigned)n, (unsigned)BeeKem::chunk_count(n),
+                            bk_leaf.last_create_op_us / 1000.0f,
+                            bk_leaf.cached_tree_hash[0], bk_leaf.cached_tree_hash[1],
+                            bk_leaf.cached_tree_hash[2], bk_leaf.cached_tree_hash[3],
+                            bk_leaf.cached_tree_hash[4], bk_leaf.cached_tree_hash[5],
+                            bk_leaf.cached_tree_hash[6], bk_leaf.cached_tree_hash[7]
+                        );
                         send_espnow_chunked(out, n, 2);
                     }
                     delete[] out;

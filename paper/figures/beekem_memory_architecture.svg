@@ -34,7 +34,7 @@
 <rect x="44" y="250" width="282" height="76" rx="6" fill="#FECACA" stroke="#B91C1C" stroke-width="1.3"/>
 <text x="185" y="278" text-anchor="middle" class="lbl" style="fill:#B91C1C">Plaintext Cached mlkem_dk</text>
 <text x="185" y="298" text-anchor="middle" class="sm" style="fill:#334155">3 levels x 4 slots x 1,632 B = 19,584 B</text>
-<text x="185" y="315" text-anchor="middle" class="tiny" style="fill:#B91C1C;font-weight:700">Exposed in DRAM on physical capture</text>
+<text x="185" y="315" text-anchor="middle" class="tiny" style="fill:#B91C1C;font-weight:700">19.1 KiB idle DRAM for unused dk</text>
 <rect x="44" y="336" width="282" height="68" rx="5" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
 <text x="185" y="358" text-anchor="middle" class="sm" >Tree metadata (15x228 + 8x32): 3,676 B</text>
 <text x="185" y="378" text-anchor="middle" class="tiny" style="fill:#334155;font-weight:600">At N = 16 (31 nodes, 4 levels):</text>
@@ -106,7 +106,7 @@
 <text x="440" y="382" text-anchor="start" class="tiny" style="fill:#0F766E;font-weight:600">N=16 Boot: 16.12 KiB (-87.6% vs 129.8 KiB naive)</text>
 <text x="440" y="397" text-anchor="start" class="tiny" >Excludes static nodes[31] pad &amp; 4-op raw_cache</text>
 <rect x="780" y="326" width="224" height="78" rx="6" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
-<text x="792" y="345" text-anchor="start" class="sm" style="fill:#0F766E;font-weight:700">Zero-Idle-DK / SK Vault</text>
+<text x="792" y="345" text-anchor="start" class="sm" style="fill:#0F766E;font-weight:700">Seed-Only Expansion</text>
 <text x="792" y="363" text-anchor="start" class="tiny" >128 B path seeds + 32 B xi</text>
 <text x="792" y="380" text-anchor="start" class="tiny" >Transient heap expand -&gt; wipe</text>
 <text x="792" y="396" text-anchor="start" class="tiny" >(SignWork peaks at ~52.7 KiB)</text>

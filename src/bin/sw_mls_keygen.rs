@@ -3,7 +3,7 @@
 //!   - Host Coordinator config JSON (secrets/sw_mls_swarm.json)
 //!   - Embedded ESP32 C++ mission header (esp32_mavlink/include/sw_mls_mission.local.h)
 //!     containing STRICTLY PUBLIC keys for all 16 peer leaves and ONLY the ESP32's own private seeds.
-//! Both files are gitignored; private seeds are sealed into ESP32's 9-Arena KeyVault at boot.
+//! Both files are gitignored; private seeds are loaded into zeroizing key slots at boot.
 
 use clap::Parser;
 use ed25519_dalek::SigningKey;

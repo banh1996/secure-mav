@@ -880,9 +880,9 @@ pub struct BeeKemMember {
     /// Out-of-order causal buffer (`MAX_PENDING_OPS = 8`).
     pub pending: Vec<Vec<u8>>,
 
-    /// Long-term Ed25519 identity key (sealed in KeyVault Arena 4 on ESP32).
+    /// Long-term Ed25519 identity key (stored as a zeroizing 32-B seed on ESP32).
     ed25519_sk: SigningKey,
-    /// Long-term 32-B FIPS 204 ML-DSA-44 seed `xi` (sealed in KeyVault Arena 9 on ESP32; 0 B idle sk).
+    /// Long-term 32-B FIPS 204 ML-DSA-44 seed `xi` (seed-only ephemeral expansion on ESP32; 0 B idle sk).
     mldsa_seed: [u8; ml_dsa::SEED_BYTES],
     /// Tier-1 256-bit `reunion_auth_key_PQ` for `+32 B` Split/Update/Normal-Merge authentication.
     reunion_auth_key: [u8; 32],
@@ -890,8 +890,8 @@ pub struct BeeKemMember {
     pub has_reunion_key: bool,
     /// True after a partition-time `Join` or `Revoke` until the next converged Tier-2 Post-Change Merge.
     pub reunion_dirty: bool,
-    /// Seed-vaulted direct-path secrets per level `[0..depth-1]` (Arenas 5..8 on ESP32).
-    /// Primary entry + small transient conflict cache wiped once conflicts resolve.
+    /// Seed-only direct-path secrets per level `[0..depth-1]` (expanded transiently on decaps; 0 B idle dk).
+    /// Primary entry + small transient conflict cache zeroized once conflicts resolve.
     level_secrets: [Vec<DirectPathSecretEntry>; MAX_DEPTH],
 
     /// Active causal root traffic key ring (`MAX_ACTIVE_KEYS = 4`, Arenas 0..3 on ESP32).

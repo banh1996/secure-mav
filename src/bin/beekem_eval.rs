@@ -415,7 +415,7 @@ fn main() {
     }
 
     let report = json!({
-        "protocol": "Embedded BeeKEM Phase 2 (Minimalist PQ-Hybrid ML-KEM-512 + X25519 vs Classical + 10-Arena KeyVault)",
+        "protocol": "Embedded PQ-BeeKEM (ML-KEM-512 + X25519 + Dual-Tier ML-DSA-44/PQ-HMAC, Seed-Only RAM)",
         "campaign_a_scaling": camp_a,
         "campaign_b_split_merge": camp_b,
         "campaign_c_pq_broadcast_loss": camp_c,

@@ -1,7 +1,7 @@
-//! Runs the actual ESP32 C++ BeeKEM (`beekem_esp32.h`) + 10-Arena KeyVault headers
-//! natively on the host against the Rust `BeeKemMember` swarm to prove bit-exact
-//! cross-language interoperability across 2-way/3-way Split & Merge, Backward Secrecy,
-//! Out-of-Order Causal Buffering, CRDT Revocation, and Scaling (N = 4, 8, 16).
+//! Runs the actual ESP32 C++ BeeKEM (`beekem_esp32.h`) headers with Seed-Only
+//! Ephemeral Expansion natively on the host against the Rust `BeeKemMember` swarm
+//! to prove bit-exact cross-language interoperability across 2-way/3-way Split & Merge,
+//! Backward Secrecy, Out-of-Order Causal Buffering, CRDT Revocation, and Scaling (N = 4, 8, 16).
 
 use sec_mavlink::{
     crypto::{
@@ -182,8 +182,8 @@ fn cpp_beekem_2way_split_backward_secrecy_and_cpp_initiated_merge() {
         assert_eq!(parts[1], "1"); // 1 uncontested head
         assert_eq!(parts[2], "0"); // 0 root conflict!
         assert_eq!(parts[6], hex(&swarm[0].tree_hash())); // bit-exact Merkle tree_hash!
-        let vgen: u32 = parts[5].parse().unwrap();
-        assert!(vgen >= 10, "10-Arena KeyVault must advance across BeeKEM ops");
+        let krot: u32 = parts[5].parse().unwrap();
+        assert!(krot >= 10, "Key slots must rotate across BeeKEM init, split, and merge ops");
 
         // Bidirectional post-merge telemetry between C++ Leaf #3 and Rust Partition B Leaf #7!
         let hb = Heartbeat::new_quadrotor_active();
@@ -259,7 +259,7 @@ fn cpp_beekem_3way_split_out_of_order_and_crdt_revocation() {
     assert_eq!(b.sender_leaf, 3);
     assert!(unk.is_empty());
 
-    // Finally, permanent CRDT revocation of C++ Leaf #3 -> C++ wipes KeyVault & drops out!
+    // Finally, permanent CRDT revocation of C++ Leaf #3 -> C++ zeroizes group key slots & drops out!
     let (_, op_rev3) = swarm[0].create_update(0, 1u16 << 3).unwrap();
     assert_eq!(peer.send_op_chunked(&op_rev3), "REVOKED_SELF");
     let st_rev = peer.ask("BK_STATE", &[0]);
@@ -511,7 +511,7 @@ fn cpp_pq_beekem_interleaved_conflict_heap_reclaim_and_scaling_4_8_16() {
 
 /// 6. Risk-Adaptive Dual-Tier (`MODE_PQ_DUAL_TIER = 3`) C++17 <-> Rust Bit-Exact Interop:
 ///    - Tier-1 `+32 B PQ-HMAC` (0 extra chunks!) Split & Normal Merge authored by BOTH Rust & C++
-///    - Tier-2 `ML-DSA-44` (`+2,420 B`, Arena 9 `xi`) Permanent Ban signed by C++ -> verified by 7 Rust peers
+///    - Tier-2 `ML-DSA-44` (`+2,420 B`, seed-only `xi`) Permanent Ban signed by C++ -> verified by 7 Rust peers
 ///    - Revoked-Author DAG Quarantine & 16-Byte `BKN1` Selective Chunk NACK recovery on C++ Reassembler!
 #[test]
 #[ignore = "Requires native C++ peer; run scripts/test_cpp_interop.sh"]
@@ -623,7 +623,7 @@ fn cpp_pq_dual_tier_hmac_split_merge_mldsa_leave_and_bkn1_nack() {
         format!("DECRYPTED {}", hex(&swarm[0].tree_hash()))
     );
 
-    // 3. C++ ITSELF authors a Tier-2 ML-DSA-44 Permanent Ban of #6 (using Arena 9 xi!) -> Rust verifies!
+    // 3. C++ ITSELF authors a Tier-2 ML-DSA-44 Permanent Ban of #6 (ephemeral seed expansion!) -> Rust verifies!
     let mut ban6_req = vec![0u8, 0, 0x00, 1u8 << 6];
     ban6_req.extend_from_slice(&[0xD4u8; 32]);
     let cpp_ban6 = unhex(&peer.ask("BK_CREATE_UPDATE", &ban6_req));

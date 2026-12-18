@@ -47,7 +47,7 @@
 <line x1="304" y1="80" x2="304" y2="602" stroke="#2B6CB0" stroke-width="1.6" stroke-dasharray="5,4"/>
 <rect x="222" y="42" width="164" height="38" rx="6" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.6"/>
 <text x="304" y="58" text-anchor="middle" class="lbl" style="fill:#2B6CB0;font-size:12px">Sponsor UAV #0</text>
-<text x="304" y="73" text-anchor="middle" class="tiny" >Active (Arena 4+9)</text>
+<text x="304" y="73" text-anchor="middle" class="tiny" >Active (Seed-Only)</text>
 <line x1="540" y1="80" x2="540" y2="602" stroke="#0F766E" stroke-width="1.6" stroke-dasharray="5,4"/>
 <rect x="458" y="42" width="164" height="38" rx="6" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.6"/>
 <text x="540" y="58" text-anchor="middle" class="lbl" style="fill:#0F766E;font-size:12px">Teammates #1..k</text>
@@ -98,7 +98,7 @@
 <text x="598" y="470" text-anchor="middle" class="tiny" >Rotate K_data &amp; reunion_auth_key (0-Op PCS on converge)</text>
 <rect x="896" y="440" width="178" height="36" rx="5" fill="#FFFFFF" stroke="#B91C1C" stroke-width="1.4"/>
 <text x="985" y="456" text-anchor="middle" class="sm" style="fill:#B91C1C;font-weight:700">Cannot decrypt new path</text>
-<text x="985" y="470" text-anchor="middle" class="tiny" >Self-ban wipes KeyVault</text>
+<text x="985" y="470" text-anchor="middle" class="tiny" >Self-ban zeroizes keys</text>
 <line x1="986" y1="526" x2="540" y2="526" stroke="#B91C1C" stroke-width="2" marker-end="url(#arr-red)" stroke-dasharray="6,4"/>
 <rect x="584.0" y="509" width="358.0" height="15" rx="3" fill="#FFFFFF" fill-opacity="0.95"/>
 <text x="763.0" y="520" text-anchor="middle" class="lbl" style="font-size:10.8px;fill:#B91C1C">Attack 1: Inject DAG op / BKB1 beacon / overwrite slot #0</text>

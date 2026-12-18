@@ -105,13 +105,13 @@ int main() {
                       << leaf.active_pq_ek_bytes() << " "
                       << sizeof(BeeKem::BeeKemLeaf);
         } else if (cmd == "BK_STATE") {
-            // Prints: <in_group> <num_heads> <conflicted> <lamport> <revoked_mask> <vault_gen> <tree_hash_hex>
+            // Prints: <in_group> <num_heads> <conflicted> <lamport> <revoked_mask> <key_rotations> <tree_hash_hex>
             std::cout << (leaf.in_group ? 1 : 0) << " "
                       << (unsigned)leaf.num_heads << " "
                       << (leaf.root_is_conflicted() ? 1 : 0) << " "
                       << leaf.lamport << " "
                       << leaf.revoked_mask << " "
-                      << leaf.total_vault_generations() << " ";
+                      << leaf.total_key_rotations() << " ";
             hex(leaf.cached_tree_hash, 32);
         } else if (cmd == "BK_OP_CHUNK") {
             now_ms += 5;

@@ -9,10 +9,10 @@
 //!   * Within anchor window (`epoch - anchor < W`): 0-RTT one-way HKDF ratchet lets lagging UAVs
 //!     (e.g., Epoch 4 receiving from Epoch 6) decrypt immediately while retaining `W` past keys.
 //!   * Across anchor boundary (`lag >= W`): Requires fresh PQ-TreeKEM Anchor Commit; UAVs lagging
-//!     `> W` epochs are automatically evicted (`OUT GROUP`) and expired KeyVault arenas are wiped.
+//!     `> W` epochs are automatically evicted (`OUT GROUP`) and expired key slots are zeroized.
 //!   * Immediate Compromise Revocation (`HARD_EVICT`): Blanks evicted leaf + direct path via RFC 9420
 //!     `resolve(copath)` for instant 0-epoch PCS; healthy lagging UAVs recover in 1 RTT via a
-//!     4-chunk (`<= 250 B`) `SWM5` Targeted Catch-Up encrypted to their vaulted leaf seed.
+//!     4-chunk (`<= 250 B`) `SWM5` Targeted Catch-Up encrypted to their leaf seed.
 //! - 250-Byte ESP-NOW MTU-compatible chunking (`SMC1`: 12 B header + <= 238 B slice, up to 48 chunks).
 
 use crate::crc::{crc_accumulate_buffer, CRC_INIT_VALUE};
@@ -1233,7 +1233,7 @@ impl SwMlsMember {
             return Err(CryptoError::HandshakeFailed("Commit mode mismatch".into()));
         }
 
-        // Verify committer Ed25519 (+ ML-DSA-44 if PqFull) BEFORE touching tree or KeyVault!
+        // Verify committer Ed25519 (+ ML-DSA-44 if PqFull) BEFORE touching tree or key slots!
         let committer_node = leaf_to_node(committer_leaf);
         if !self.tree.nodes[committer_node].active {
             return Err(CryptoError::HandshakeFailed("Inactive committer".into()));
@@ -1708,7 +1708,7 @@ impl SwMlsMember {
     }
 
     /// Decrypt an incoming Group SMEP MAVLink frame with full Sliding-Window `W` semantics:
-    /// - Same or past epoch within `W`: decrypts immediately from KeyVault ring.
+    /// - Same or past epoch within `W`: decrypts immediately from active key ring.
     /// - Newer epoch under SAME anchor within `W`: 0-RTT soft-ratchets locally and decrypts!
     /// - Newer anchor within `W`: returns `NeedsCatchUp` (triggering 4-chunk `SWM4`/`SWM5`).
     /// - Lag >= `W` (expired) or evicted sender: returns `OutOfWindow` / `Rejected` (`OUT GROUP`).

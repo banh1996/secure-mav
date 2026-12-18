@@ -21,7 +21,7 @@ if [ -x "$CHROME_BIN" ] && command -v python3 > /dev/null 2>&1; then
 import sys, os, subprocess, tempfile, shutil, xml.etree.ElementTree as ET
 
 fig_dir, out_fig_dir, ovl_fig_dir, chrome = sys.argv[1:5]
-for name in ["beekem_frame_structure", "beekem_lifecycle_handshake", "beekem_split_merge_flow", "beekem_memory_architecture", "esp32_key_protection", "beekem_eval"]:
+for name in ["beekem_frame_structure", "beekem_lifecycle_handshake", "beekem_split_merge_flow", "beekem_memory_architecture", "beekem_eval"]:
     svg_path = os.path.join(fig_dir, name + ".svg")
     if not os.path.exists(svg_path):
         continue
@@ -74,8 +74,8 @@ pandoc paper.md \
     -o "$SCRIPT_DIR/paper.tex"
 
 rm -f "$OUTPUT_DIR/figures/"*.pdf "$OVERLEAF_DIR/figures/"*.pdf
-cp "$SCRIPT_DIR/figures/"{beekem_frame_structure,beekem_lifecycle_handshake,beekem_split_merge_flow,beekem_memory_architecture,esp32_key_protection,beekem_eval}.pdf "$OUTPUT_DIR/figures/"
-cp "$SCRIPT_DIR/figures/"{beekem_frame_structure,beekem_lifecycle_handshake,beekem_split_merge_flow,beekem_memory_architecture,esp32_key_protection,beekem_eval}.pdf "$OVERLEAF_DIR/figures/"
+cp "$SCRIPT_DIR/figures/"{beekem_frame_structure,beekem_lifecycle_handshake,beekem_split_merge_flow,beekem_memory_architecture,beekem_eval}.pdf "$OUTPUT_DIR/figures/"
+cp "$SCRIPT_DIR/figures/"{beekem_frame_structure,beekem_lifecycle_handshake,beekem_split_merge_flow,beekem_memory_architecture,beekem_eval}.pdf "$OVERLEAF_DIR/figures/"
 cp "$SCRIPT_DIR/paper.tex" "$OUTPUT_DIR/paper.tex"
 cp "$SCRIPT_DIR/references.bib" "$OUTPUT_DIR/references.bib"
 cp "$SCRIPT_DIR/paper.tex" "$OVERLEAF_DIR/main.tex"

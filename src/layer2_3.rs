@@ -1,7 +1,7 @@
 //! Protocol-Agnostic Layer-2 & Layer-3 Secure Envelope Codec (`SecL2L3Frame`)
 //!
 //! Decouples the AEAD + Anti-Replay Security Core from MAVLink so the exact same
-//! cryptographic engine and ESP32 6-Layer RAM White-Box Key Vault can protect:
+//! cryptographic engine on ESP32 can protect:
 //! - **Layer 2 (Data Link)**: Raw IEEE 802.3 Ethernet, IEEE 802.11 Custom Frames,
 //!   ESP-NOW (up to 250B), CAN-FD, Raw LoRa MAC frames.
 //! - **Layer 3 (Network / Swarm Mesh)**: IPv4/IPv6 payloads, 6LoWPAN, or custom

@@ -45,8 +45,8 @@
 <rect x="34" y="84" width="10" height="10" fill="#2B6CB0"/><text x="48" y="93" text-anchor="start" class="tiny" style="font-size:10px">Classical (light=Ed25519)</text>
 <rect x="174" y="84" width="10" height="10" fill="#0F766E"/><text x="188" y="93" text-anchor="start" class="tiny" style="font-size:10px">PQ-Hybrid</text>
 <circle cx="250" cy="89" r="3.2" fill="#FFF" stroke="#B91C1C" stroke-width="1.6"/><text x="258" y="93" text-anchor="start" class="tiny" style="font-size:10px">OTA RTT</text>
-<text x="202.0" y="368" text-anchor="middle" class="tiny" style="fill:#B91C1C;font-weight:700">Sibling SW-MLS ESP32 ML-DSA-44 verify:</text>
-<text x="202.0" y="383" text-anchor="middle" class="tiny" style="fill:#B91C1C">+51.8 to +52.2 ms (ml_dsa_44.h; sign unmeasured)</text>
+<text x="202.0" y="368" text-anchor="middle" class="tiny" style="fill:#0F766E;font-weight:700">Direct ML-DSA-44 (ESP32 / ESP32-C3, n=20):</text>
+<text x="202.0" y="383" text-anchor="middle" class="tiny" style="fill:#0F766E">Verify 51.5 / 93.8 ms | Exp+Sign 152.5 / 343.9 ms</text>
 <rect x="398" y="46" width="360" height="352" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
 <text x="412" y="68" text-anchor="start" class="sub" >(b) Proportional TreeRAM &amp; Measured Merge</text>
 <text x="414" y="92" text-anchor="start" class="tiny" style="fill:#1B365D;font-weight:700">Active TreeRAM (linear scale, max 130 KiB):</text>
@@ -66,7 +66,7 @@
 <text x="534" y="321" text-anchor="end" class="tiny" style="font-size:10px">PQ-Hybrid Merge (22 ch)</text>
 <rect x="540" y="308" width="136.7" height="20" rx="3" fill="#0F766E" fill-opacity="0.9"/><text x="682.6656" y="322" text-anchor="start" class="tiny" style="fill:#0F766E;font-weight:700">427.1 ms</text>
 <text x="578.0" y="364" text-anchor="middle" class="tiny" style="fill:#0F766E;font-weight:700">20/20 Backward Secrecy &amp; Bit-Exact tree_hash</text>
-<text x="578.0" y="381" text-anchor="middle" class="tiny" >Genesis Free Heap (binary): 194.1–203.9 KiB (N=4..16)</text>
+<text x="578.0" y="381" text-anchor="middle" class="tiny" >ESP-NOW Boot FreeHeap: 232.3 KiB (ESP32) / 207.0 KiB (C3)</text>
 <rect x="770" y="46" width="352" height="352" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
 <text x="784" y="68" text-anchor="start" class="sub" >(c) 250-B Broadcast Loss (N = 8, n = 15)</text>
 <line x1="818" y1="322.0" x2="1100" y2="322.0" stroke="#E2E8F0" stroke-width="1"/><text x="812" y="326.0" text-anchor="end" class="tiny" >0%</text>
