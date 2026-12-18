@@ -565,7 +565,7 @@ def slide_05(total: int) -> str:
         # Merge results summary box
         box(664, 294, 488, 96, "#FFFFFF", TEAL, 1.6, 10),
         txt(908, 317, "✓ Hội tụ toàn đàn sau đúng 1 thao tác Merge (ESP32, N=8):", 12.5, TEAL, 800),
-        txt(908, 339, "• Merge thường (dirty=0): Tier-1 (5,130 B · 22 mảnh · 427.1 ms)", 11.8, NAVY, 600),
+        txt(908, 339, "• Merge thường (dirty=0): Tier-1 (5,130 B · 22 mảnh · 425.0 ms)", 11.8, NAVY, 600),
         txt(908, 360, "• Merge sau Join/Ban (dirty=1): Tier-2 ML-DSA + xoay reunion_auth_key", 11.8, RED, 700),
         txt(908, 380, "• Cả 4 UAV dùng chung K_chung · Tin cũ M_A, M_B vẫn bí mật 100%!", 11.8, TEAL, 700),
     ])
@@ -851,16 +851,16 @@ def slide_09(total: int) -> str:
         txt(116, 42, "TẦNG BẢN TIN DỮ LIỆU (MAVLink Group SMEP-BK)", 15.5, GREEN, 800, "start"),
         txt(116, 68, "ChaCha20-Poly1305 khóa 256-bit → Tự kháng tìm kiếm lượng tử Grover (128-bit quantum security) · 1 khung duy nhất (0 mảnh phụ)", 13.5, NAVY, 600, "start"),
 
-        # Middle: Control Plane KEM (HNDL Defense)
-        box(12, 114, 1156, 98, BLUE_L, BLUE, 2, 12),
-        shield_icon(62, 163, BLUE, "KEM"),
-        txt(116, 145, "TẦNG TRAO ĐỔI KHÓA ĐIỀU KHIỂN — Chống Nghe Lén Thu Thập Ngay / Giải Mã Sau (HNDL)", 15.5, BLUE, 800, "start"),
-        txt(116, 171, "Lai X25519 + NIST FIPS 203 ML-KEM-512 (800 B PK, 768 B CT) kết hợp HKDF theo ngữ cảnh nút đích", 13.5, NAVY, 600, "start"),
-        txt(116, 195, "Tối ưu gói tin: Bỏ mlkem_ek ở nút gốc (-800 B/op) + Dùng chung 1 khóa tạm X25519 (-32(m-1) B)", 13, TEAL, 700, "start"),
+        # Middle: Control Plane Hybrid Rationale (Defense-in-Depth "AND")
+        box(12, 114, 1156, 102, BLUE_L, BLUE, 2, 12),
+        shield_icon(62, 165, BLUE, "AND"),
+        txt(116, 143, "TẠI SAO DÙNG LAI CỔ ĐIỂN + PQC (X25519+ML-KEM-512 & Ed25519+ML-DSA-44)?", 15, BLUE, 800, "start"),
+        txt(116, 169, "① Chống máy tính lượng tử (Shor) lật ngược pubkey → privkey (chặn giải mã HNDL & giả mạo danh tính UAV)", 13, NAVY, 700, "start"),
+        txt(116, 195, "② Phòng rủi ro hệ mật PQC mới chưa đủ thời gian kiểm chứng: nếu lattice bị phá, cổ điển vẫn bảo vệ 128-bit!", 13, TEAL, 700, "start"),
 
         # Bottom: Dual-Tier PQ Authentication (The Core Innovation!)
-        box(12, 230, 1156, 254, BG_SOFT, NAVY, 2, 14),
-        txt(590, 260, "XÁC THỰC HAI TẦNG THÍCH ỨNG RỦI RO (PQ-DualTier) — Chống Giả Mạo Lượng Tử Mà Không Nghẽn 250 B", 15.5, NAVY, 800),
+        box(12, 232, 1156, 252, BG_SOFT, NAVY, 2, 14),
+        txt(590, 260, "XÁC THỰC HAI TẦNG THÍCH ỨNG RỦI RO (PQ-DualTier) — Tiết Kiệm Khung 250 B Mà Vẫn Khóa Chặt", 15, NAVY, 800),
 
         # Left Tier 1
         box(32, 280, 520, 186, TEAL_L, TEAL, 2.2, 12),
@@ -870,7 +870,7 @@ def slide_09(total: int) -> str:
         box(58, 354, 468, 42, "#FFFFFF", TEAL, 1.5, 8),
         txt(292, 380, "reunion_auth_key = HKDF(root_secret_PQ) → HMAC 32 B", 13, TEAL, 700),
         txt(292, 422, "Split N=8: 4,308 B (18 ch)  |  Merge N=8: 5,130 B (22 ch)", 13, NAVY, 700),
-        txt(292, 448, "✓ +0 mảnh ESP-NOW phát sinh · Kháng giả mạo lượng tử từ ngoài", 12.5, TEAL, 700),
+        txt(292, 448, "✓ +0 mảnh ESP-NOW · Cắt root mlkem_ek (-800 B) + share X25519", 12, TEAL, 700),
 
         # Center escalation arrow
         '<line x1="556" y1="358" x2="620" y2="358" stroke="#DC2626" stroke-width="3" marker-end="url(#arr-red)"/>',
@@ -881,12 +881,12 @@ def slide_09(total: int) -> str:
         # Right Tier 2
         box(626, 280, 522, 186, RED_L, RED, 2.2, 12),
         box(626, 280, 522, 36, RED, RED, 1, 10),
-        txt(887, 304, "TẦNG 2 (MẠNH): Ed25519 + 2,420-B ML-DSA-44", 15, "#FFFFFF", 800),
+        txt(887, 304, "TẦNG 2 (LAI AND): Ed25519 + 2,420-B ML-DSA-44", 14.5, "#FFFFFF", 800),
         txt(887, 338, "Bắt buộc cho: Leave/Ban · Dynamic Join · Post-Change Merge", 13, NAVY, 700),
         box(652, 354, 470, 42, "#FFFFFF", RED, 1.5, 8),
         txt(887, 380, "Chống hạ cấp theo cấu trúc DAG (parents>1 || conflicted)", 12.5, RED, 700),
         txt(887, 422, "Leave N=8: 8,308 B (35 ch)  |  Join N=8: 8,873 B (37 ch)", 13, NAVY, 700),
-        txt(887, 448, "✓ Tự xoay reunion_auth_key mới trong 0 gói phụ khi hội tụ!", 12.5, RED, 700),
+        txt(887, 448, "✓ Phải phá ĐỒNG THỜI cả Ed25519 lẫn ML-DSA-44 mới giả được!", 12, RED, 700),
     ]))
     return slide_shell(
         9, total, "04 · CHỐNG LƯỢNG TỬ HAI TẦNG", PURP,
@@ -1191,26 +1191,26 @@ def slide_12(total: int) -> str:
         txt(590, 38, "Quy Trình Cấp Phát Khóa Ngoại Tuyến Trước Chuyến Bay (beekem_keygen)", 16, BLUE, 800),
 
         box(34, 56, 240, 110, "#FFFFFF", NAVY, 1.8, 10),
-        txt(154, 82, "Trạm nạp ngoại tuyến", 14, NAVY, 800),
+        txt(154, 82, "HSM Trạm Nạp Ngoại Tuyến", 13.5, NAVY, 800),
         txt(154, 106, "beekem_keygen (Rust)", 12.5, BLUE, 700),
         txt(154, 128, "Sinh gốc Op_0 (N=2..16)", 12, SLATE, 600),
-        txt(154, 148, "Xuất beekem_mission.local.h", 11.5, MUTED, 600),
+        txt(154, 148, "Nạp khóa công khai & Seed riêng", 11.2, MUTED, 600),
 
         '<line x1="278" y1="111" x2="334" y2="111" stroke="#2563EB" stroke-width="3" marker-end="url(#arr-blue)"/>',
         txt(306, 98, "USB", 11.5, BLUE, 700),
 
         # Flash DROM box
-        box(342, 56, 412, 110, PURP_L, PURP, 2, 10),
-        txt(548, 80, "SPI Flash .rodata (DROM) — 33.0 KiB Flash / 0 B DRAM", 13.5, PURP, 800),
-        box(360, 92, 182, 58, "#FFFFFF", PURP, 1.4, 8), txt(451, 116, "16 × 800 B ML-KEM-512", 12, NAVY, 700), txt(451, 136, "= 12.5 KiB (chỉ đọc)", 11.5, PURP, 700),
-        box(554, 92, 182, 58, "#FFFFFF", RED, 1.4, 8), txt(645, 116, "16 × 1,312 B ML-DSA-44", 12, NAVY, 700), txt(645, 136, "= 20.5 KiB (chỉ đọc)", 11.5, RED, 700),
+        box(342, 56, 404, 110, PURP_L, PURP, 2, 10),
+        txt(544, 80, "SPI Flash .rodata (DROM) — 33.0 KiB / 0 B DRAM", 13.2, PURP, 800),
+        box(358, 92, 180, 58, "#FFFFFF", PURP, 1.4, 8), txt(448, 116, "16 × 800 B ML-KEM-512", 11.8, NAVY, 700), txt(448, 136, "= 12.5 KiB (chỉ đọc)", 11.2, PURP, 700),
+        box(550, 92, 180, 58, "#FFFFFF", RED, 1.4, 8), txt(640, 116, "16 × 1,312 B ML-DSA-44", 11.8, NAVY, 700), txt(640, 136, "= 20.5 KiB (chỉ đọc)", 11.2, RED, 700),
 
-        # Own Private Seeds box (Seed-Only Ephemeral Expansion)
-        box(770, 56, 378, 110, TEAL_L, TEAL, 2, 10),
-        txt(959, 80, "Seed-Only Ephemeral Expansion (0 B Idle dk/sk)", 13.2, TEAL, 800),
-        txt(959, 105, "• Chỉ lưu 32-B Seed (Ed, Leaf, ML-DSA ξ) → giảm 8.9 KB", 11.2, NAVY, 600),
-        txt(959, 127, "• Bung tạm dk/sk trên Heap khi dùng rồi gọi zeroize", 11.2, TEAL, 700),
-        txt(959, 149, "• Bảo mật tĩnh: eFuse Secure Boot v2 / Flash Enc / JTAG", 11.2, RED, 700),
+        # HSM Root of Trust + Seed-Only Ephemeral Expansion
+        box(762, 56, 386, 110, TEAL_L, TEAL, 2, 10),
+        txt(955, 80, "HSM Root of Trust + Seed-Only (0 B Idle dk/sk)", 13, TEAL, 800),
+        txt(955, 104, "• Root of Trust (Seed gốc, CA, counter): bảo vệ bởi HSM", 11.2, RED, 700),
+        txt(955, 126, "• Kết hợp eFuse: Secure Boot v2, Flash Enc, JTAG_DISABLE", 11, NAVY, 600),
+        txt(955, 148, "• RAM chỉ giữ Seed 32 B → bung tạm dk/sk rồi zeroize", 11.2, TEAL, 700),
 
         # Bottom: Naive Tree vs EkKind 4-State Tree
         box(12, 202, 344, 282, RED_L, RED, 2, 14),
@@ -1276,9 +1276,9 @@ def slide_12(total: int) -> str:
         txt(772, 457, "3,200 B (N=8 boot) · Tự giải phóng ngay sau Merge!", 11.5, NAVY, 600, "start"),
     ]))
     return slide_shell(
-        12, total, "05 · PROVISIONING & SEED-ONLY RAM", PURP,
-        "Cấp phát khóa, Nén cây EkKind (-90.2%) & Seed-Only Expansion (0 B Idle dk/sk)",
-        "Ghim danh bạ 33.0 KiB lên Flash DROM, chỉ giữ hạt giống 32 B rồi bung tạm + zeroize — gọn sạch dưới 20% SRAM",
+        12, total, "05 · HSM ROOT OF TRUST & SEED-ONLY RAM", PURP,
+        "HSM Root of Trust, Nén Cây EkKind (-90.2%) & Seed-Only Expansion",
+        "Bảo vệ gốc tin cậy bằng HSM phần cứng; ghim 33.0 KiB lên Flash DROM & giữ 0 B khóa giải mật nhàn rỗi trong DRAM",
         f'<div class="svg-stage">{svg}</div>'
     )
 
@@ -1391,28 +1391,28 @@ def slide_14(total: int) -> str:
             yy = base_y - v * scale
             s += f'<line x1="{x0+46}" y1="{yy:.1f}" x2="{x0+342}" y2="{yy:.1f}" stroke="#E2E8F0" stroke-width="1"/>'
             s += txt(x0 + 38, yy + 4, str(v), 11, MUTED, 600, "end")
-        # Groups: N=4, N=8, N=16 -> (cl_cpu, pq_cpu, cl_rtt, pq_rtt)
-        data = [("N = 4", 197.5, 233.8, 222.8, 287.6), ("N = 8", 231.1, 287.1, 256.4, 364.2), ("N = 16", 265.2, 344.7, 288.6, 453.4)]
+        # Groups: N=4, N=8, N=16 -> (cl_cpu, pq_cpu, cl_rtt, pq_rtt) — Clean Seed-Only HIL
+        data = [("N = 4", 196.8, 233.4, 241.4, 298.7), ("N = 8", 230.0, 286.6, 278.5, 371.0), ("N = 16", 263.2, 343.2, 306.4, 472.9)]
         for idx, (lbl, cl, pq, cr, pr) in enumerate(data):
             gx = x0 + 78 + idx * 92
             h_cl, h_pq = cl * scale, pq * scale
             s += f'<rect x="{gx-28}" y="{base_y-h_cl:.1f}" width="26" height="{h_cl:.1f}" rx="4" fill="{BLUE}"/>'
             s += f'<rect x="{gx+2}" y="{base_y-h_pq:.1f}" width="26" height="{h_pq:.1f}" rx="4" fill="{TEAL}"/>'
-            s += txt(gx - 15, base_y - h_cl + 16, f"{cl:.0f}", 10.5, "#FFFFFF", 700)
-            s += txt(gx + 15, base_y - h_pq + 16, f"{pq:.0f}", 10.5, "#FFFFFF", 700)
+            s += txt(gx - 15, base_y - h_cl + 16, f"{int(cl + 0.5)}", 10.5, "#FFFFFF", 700)
+            s += txt(gx + 15, base_y - h_pq + 16, f"{int(pq + 0.5)}", 10.5, "#FFFFFF", 700)
             # RTT circles & clean labels above circles
             cy_cl = base_y - cr * scale
             cy_pq = base_y - pr * scale
             s += f'<circle cx="{gx-15}" cy="{cy_cl:.1f}" r="4.5" fill="#FFFFFF" stroke="{RED}" stroke-width="2"/>'
             s += f'<circle cx="{gx+15}" cy="{cy_pq:.1f}" r="4.5" fill="#FFFFFF" stroke="{RED}" stroke-width="2"/>'
-            s += txt(gx - 15, cy_cl - 9, f"{cr:.0f}", 10, RED, 700)
-            s += txt(gx + 15, cy_pq - 9, f"{pr:.0f}", 10, RED, 700)
+            s += txt(gx - 15, cy_cl - 9, f"{int(cr + 0.5)}", 10, RED, 700)
+            s += txt(gx + 15, cy_pq - 9, f"{int(pr + 0.5)}", 10, RED, 700)
             s += txt(gx, base_y + 20, lbl, 12.5, NAVY, 700)
         # Legend
         s += f'<rect x="{x0+42}" y="{y0+44}" width="12" height="12" rx="2" fill="{BLUE}"/>' + txt(x0 + 58, y0 + 54, "Classical", 11.5, NAVY, 600, "start")
         s += f'<rect x="{x0+128}" y="{y0+44}" width="12" height="12" rx="2" fill="{TEAL}"/>' + txt(x0 + 144, y0 + 54, "PQ-Hybrid", 11.5, NAVY, 600, "start")
         s += f'<circle cx="{x0+236}" cy="{y0+50}" r="4.5" fill="#FFFFFF" stroke="{RED}" stroke-width="2"/>' + txt(x0 + 246, y0 + 54, "OTA RTT (ms)", 11.5, RED, 700, "start")
-        s += txt(x0 + 181, y0 + 324, "+18.4% → +30.0% CPU khi bật ML-KEM-512", 12, TEAL, 700)
+        s += txt(x0 + 181, y0 + 324, "+18.6% → +30.4% CPU khi bật ML-KEM-512", 12, TEAL, 700)
         s += txt(x0 + 181, y0 + 346, "ML-DSA-44 (n=20): Ver 51.5 · Sign 152.5 ms", 11.5, TEAL, 700)
         return s
 
@@ -1438,8 +1438,8 @@ def slide_14(total: int) -> str:
 
         s += f'<line x1="{x0+20}" y1="{y0+244}" x2="{x0+346}" y2="{y0+244}" stroke="#CBD5E1" stroke-width="1.5" stroke-dasharray="4,4"/>'
         s += txt(x0 + 183, y0 + 268, "Đo thật Merge 2 Nhánh (ESP32, N=8)", 13.5, NAVY, 800)
-        # Merge bars
-        for idx, (lbl, ms, col) in enumerate([("Classical (2 ch)", 325.8, BLUE), ("PQ-Hybrid (22 ch)", 427.1, TEAL)]):
+        # Merge bars (Clean Seed-Only HIL)
+        for idx, (lbl, ms, col) in enumerate([("Classical (2 ch)", 323.4, BLUE), ("PQ-Hybrid (22 ch)", 425.0, TEAL)]):
             by = y0 + 284 + idx * 34
             bw = (ms / 500.0) * 165.0
             s += txt(x0 + 124, by + 16, lbl, 11.5, NAVY, 700, "end")
@@ -1472,12 +1472,12 @@ def slide_14(total: int) -> str:
             return out
 
         s += poly([100, 100, 100, 100], BLUE, "5,4")
-        s += poly([100, 100, 53.3, 60.0], TEAL)
+        s += poly([100, 100, 53.3, 53.3], TEAL)
         s += poly([100, 40, 0, 0], RED, "7,4")
 
         s += txt((xs[1] + xs[2]) / 2.0, gy0 - gh - 12, "Classical 2× / Ideal BKN1*", 11.5, BLUE, 700)
-        s += box(1004, 114, 142, 22, "#F0FDFA", TEAL, 1.1, 5)
-        s += txt(1075, 129, "PQ 2× Jitter (53–60%)", 10.5, TEAL, 700)
+        s += box(1004, 134, 142, 22, "#F0FDFA", TEAL, 1.1, 5)
+        s += txt(1075, 149, "PQ 2× Jitter (53.3%)", 10.5, TEAL, 700)
         s += box(1004, 216, 142, 22, "#FEF2F2", RED, 1.1, 5)
         s += txt(1075, 231, "PQ 1× (0% @10–15%)", 10.5, RED, 700)
 
@@ -1488,7 +1488,7 @@ def slide_14(total: int) -> str:
     bottom_strip = "".join([
         box(24, 404, 272, 74, TEAL_L, TEAL, 1.8, 10), txt(160, 434, "18.0%–19.8% RAM", 18, TEAL, 800), txt(160, 460, "59.0–64.9 KB tĩnh (ESP32-C3 / ESP32)", 11.5, NAVY, 600),
         box(314, 404, 272, 74, BLUE_L, BLUE, 1.8, 10), txt(450, 434, "64.1%–65.6% Flash", 18, BLUE, 800), txt(450, 460, "841–860 KB (đủ 3 chế độ + DROM)", 11.5, NAVY, 600),
-        box(604, 404, 272, 74, PURP_L, PURP, 1.8, 10), txt(740, 434, "207–232 KiB Heap", 18, PURP, 800), txt(740, 460, "FreeHeap boot (Min >125 KB khi ký)", 11.5, NAVY, 600),
+        box(604, 404, 272, 74, PURP_L, PURP, 1.8, 10), txt(740, 434, "217–232 KiB Heap", 18, PURP, 800), txt(740, 460, "HIL sạch N=4..16 (ESP32-C3: 207 KiB)", 11.5, NAVY, 600),
         box(894, 404, 262, 74, GREEN_L, GREEN, 1.8, 10), txt(1025, 434, "58 + 7 + 5 RF PASS", 18, GREEN, 800), txt(1025, 460, "Rust + C++17 + 2-Board ESP-NOW", 11.5, NAVY, 600),
     ])
 
@@ -1496,7 +1496,7 @@ def slide_14(total: int) -> str:
     return slide_shell(
         14, total, "KẾT QUẢ THỰC NGHIỆM", GREEN,
         "Đánh giá Mở Rộng (N = 4..16), Nén Bộ Nhớ & Mất Gói Broadcast 250 B",
-        "Đo thật scaling, merge và mất gói 250 B trên ESP32 kết hợp bộ nhớ sạch <20% RAM trên cả Xtensa và RISC-V",
+        "Đo thật trên firmware Seed-Only sạch (0 B khóa nhàn rỗi): scaling, merge và mất gói 250 B trên ESP32 & ESP32-C3",
         f'<div class="svg-stage">{svg}</div>'
     )
 
@@ -1527,9 +1527,9 @@ def slide_15(total: int) -> str:
             ("→ Chuyển static scratch slab, hedged", "signing, đẩy sang Core 0 & snapshot"),
         ),
         (
-            TEAL, TEAL_L, "5. Gốc Tin Cậy Phần Cứng & Sụt Áp",
-            ("Seed nguyên mẫu nằm ở .rodata; sụt áp", "reset counter RAM; khóa data dùng chung"),
-            ("→ Đốt eFuse (Secure Boot/Flash Enc/", "JTAG), lưu counter NVS & per-sender key"),
+            TEAL, TEAL_L, "5. Tích Hợp HSM Root of Trust & Sụt Áp",
+            ("Bo dev chưa gắn chip HSM; sụt áp", "reset counter RAM; khóa data dùng chung"),
+            ("→ Gắn HSM/Secure Element + eFuse", "(Boot/Flash/JTAG) & per-sender key"),
         ),
         (
             GREEN, GREEN_L, "6. Bay Ngoài Trời & Chứng Minh",

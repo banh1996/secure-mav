@@ -48,7 +48,7 @@ struct Bka9Ack {
     total_us: u32,
     verify_us: u32,
     kem_us: u32,
-    vault_gen: u32,
+    key_rot: u32,
     tree_hash_prefix: [u8; 8],
 }
 
@@ -69,7 +69,7 @@ fn parse_bka9(b: &[u8]) -> Option<Bka9Ack> {
         total_us: u32::from_be_bytes([b[24], b[25], b[26], b[27]]),
         verify_us: u32::from_be_bytes([b[28], b[29], b[30], b[31]]),
         kem_us: u32::from_be_bytes([b[32], b[33], b[34], b[35]]),
-        vault_gen: u32::from_be_bytes([b[36], b[37], b[38], b[39]]),
+        key_rot: u32::from_be_bytes([b[36], b[37], b[38], b[39]]),
         tree_hash_prefix: th,
     })
 }

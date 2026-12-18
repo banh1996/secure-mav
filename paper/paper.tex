@@ -50,10 +50,14 @@ replacements strain microcontroller SRAM and fragment over 250-byte
 frames. We present PQ-BeeKEM, a partition-tolerant post-quantum
 continuous group key agreement (CGKA) protocol paired with causal-keyed
 MAVLink v2 AEAD (\texttt{Group\ SMEP-BK}, +35 B; generic L2/L3, +26 B)
-on \texttt{ESP32-D0WD-V3} and \texttt{ESP32-C3}. Across
-\texttt{Classical}, \texttt{PQ-Hybrid} (\texttt{ML-KEM-512} +
-\texttt{X25519} + \texttt{Ed25519}), and \texttt{PQ-DualTier} modes over
-a causal DAG, \texttt{PQ-DualTier} pairs \texttt{Ed25519} with a 32-byte
+on \texttt{ESP32-D0WD-V3} and \texttt{ESP32-C3}. To prevent quantum
+public-to-private key inversion while hedging against unforeseen
+cryptanalytic breaks in younger lattice constructions, PQ-BeeKEM uses
+defense-in-depth hybrid primitives (\texttt{X25519 + ML-KEM-512} and
+\texttt{Ed25519 + ML-DSA-44}) anchored by a Hardware Security Module
+(HSM) root-of-trust architecture. Across \texttt{Classical},
+\texttt{PQ-Hybrid}, and \texttt{PQ-DualTier} modes over a causal DAG,
+\texttt{PQ-DualTier} pairs \texttt{Ed25519} with a 32-byte
 \texttt{PQ-HMAC} (0 extra chunks) for routine updates, splits, and
 normal merges, while enforcing FIPS 204 \texttt{ML-DSA-44} (+2,420 B)
 with structural anti-downgrade checks for revocations, mid-flight joins,
@@ -62,17 +66,20 @@ NACK. Wire trimming, Flash DROM rosters (33.0 KiB), 32-byte own-path
 digests, and seed-only ephemeral key expansion cut active \(N=8\) boot
 tree SRAM from 69.59 to 6.81 KiB (-90.2\%; 16.12 vs.~129.78 KiB at
 \(N=16\), -87.6\%) with 0 B idle \texttt{mlkem\_dk}/\texttt{mldsa\_sk}
-in DRAM, fitting in 18.0\%--19.8\% static SRAM. Across 250-byte Wi-Fi
-UDP HIL (\(N \in \{4, 8, 16\}\)) and live two-board heterogeneous 2.4
-GHz ESP-NOW trials (\texttt{ESP32-D0WD-V3} 240 MHz Xtensa
-\(\leftrightarrow\) \texttt{ESP32-C3} 160 MHz RISC-V), ChaCha20-Poly1305
-reaches 40.3 / 53.5 \ensuremath{\mu}s encrypt (12,318 / 9,245 pkt/s),
-\texttt{ML-DSA-44} verify and expand+sign average 51.5 / 152.5 ms
-(ESP32) and 93.8 / 343.9 ms (ESP32-C3), live forks auto-merge in 1 op
-with bit-exact \texttt{tree\_hash}, and 21-chunk Tier-2 bans execute
-over the air. We also audit residual risks: insider revocation abuse,
-post-revoke Tier-1 windows, reactive jamming, reassembler hijacking, and
-outdoor multi-node flight validation.
+in DRAM, fitting in 18.0\%--19.8\% static SRAM. Across clean no-vault
+250-byte Wi-Fi UDP HIL runs (\(N \in \{4, 8, 16\}\), 217.4--231.5 KiB
+free heap) and live two-board heterogeneous 2.4 GHz ESP-NOW trials
+(\texttt{ESP32-D0WD-V3} 240 MHz Xtensa \(\leftrightarrow\)
+\texttt{ESP32-C3} 160 MHz RISC-V), ChaCha20-Poly1305 reaches 40.3 / 53.5
+\ensuremath{\mu}s encrypt (12,318 / 9,245 pkt/s), \texttt{PQ-Hybrid} updates take
+233.4--343.2 ms (\(N \in \{4, 8, 16\}\)), \(N=8\) 2-way merges take
+425.0 ms (20/20 backward secrecy), \texttt{ML-DSA-44} verify and
+expand+sign average 51.5 / 152.5 ms (ESP32) and 93.8 / 343.9 ms
+(ESP32-C3), live forks auto-merge in 1 op with bit-exact
+\texttt{tree\_hash}, and 21-chunk Tier-2 bans execute over the air. We
+also audit residual risks: insider revocation abuse, post-revoke Tier-1
+windows, reactive jamming, reassembler hijacking, and HSM/outdoor flight
+integration gaps.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -109,15 +116,23 @@ splits further require an exact subtree coverage invariant during
 resolution so path secrets never leak across partitions.
 
 Second, post-quantum cryptography clashes with 250-byte unacknowledged
-broadcast frames. Harvest-Now-Decrypt-Later (HNDL) adversaries can
-record 2.4 GHz broadcasts today and break classical \texttt{X25519}
-exchanges \cite{bernstein2006curve25519,rfc7748} later on a quantum computer. Hybrid
-encapsulation with NIST FIPS 203 \texttt{ML-KEM-512} (800 B public keys,
-768 B ciphertexts) \cite{nist_fips203} closes this passive window, whereas signing
-every routine control operation with FIPS 204 \texttt{ML-DSA-44} (2,420
-B signatures, 1,312 B public keys) \cite{nist_fips204,hashimoto2025cosmos} adds 10 extra
-fragments on ESP-NOW v1 links \cite{espressif_espnow} and sharpens multi-chunk drop
-probability.
+broadcast frames while demanding conservative defense-in-depth
+hybridization. Because swarm public keys (\texttt{X25519},
+\texttt{Ed25519}) are broadcast in control operations and pinned in
+mission rosters, a future quantum adversary running Shor's algorithm
+could invert public keys to recover private keys---enabling both passive
+Harvest-Now-Decrypt-Later (HNDL) traffic decryption \cite{bernstein2006curve25519,rfc7748}
+and active UAV identity forgery. Conversely, NIST FIPS 203
+\texttt{ML-KEM-512} (800 B public keys, 768 B ciphertexts) \cite{nist_fips203} and
+FIPS 204 \texttt{ML-DSA-44} (2,420 B signatures, 1,312 B public keys)
+\cite{nist_fips204,hashimoto2025cosmos} are relatively recent module-lattice standards that
+have not yet undergone decades of cryptanalytic scrutiny. Combining
+classical and post-quantum primitives (\texttt{X25519 + ML-KEM-512}
+and \texttt{Ed25519 + ML-DSA-44}) protects simultaneously against
+quantum key inversion and potential breaks in younger lattice
+assumptions, yet signing every routine control operation with
+\texttt{ML-DSA-44} adds 10 extra fragments on ESP-NOW v1 links \cite{espressif_espnow}
+and sharpens multi-chunk drop probability.
 
 Third, microcontrollers face narrow SRAM budgets. Both
 \texttt{ESP32-D0WD-V3} and \texttt{ESP32-C3} provide 320 KiB of usable
@@ -260,11 +275,18 @@ against ESP-NOW v2's 1,470-byte MTU on newer Espressif chips in Section~VII).
 On the wireless channel, we consider a Dolev-Yao network and HNDL
 adversary \cite{dolevyau1983security} capable of recording 2.4 GHz broadcasts for future
 quantum decryption, dropping, reordering, replaying, or injecting
-packets, and attempting tier-downgrade attacks. Hybrid
-\texttt{ML-KEM-512 + X25519} blocks passive HNDL key recovery. Under
-\texttt{PQ-DualTier}, Tier-2 \texttt{ML-DSA-44} resists active quantum
-forgery on \texttt{Leave}, \texttt{Join}, and
-\texttt{Post-Change Merge}, while Tier-1 \texttt{PQ-HMAC} resists
+packets, and attempting tier-downgrade attacks. PQ-BeeKEM enforces
+defense-in-depth hybrid cryptography throughout the control plane:
+\texttt{X25519 + ML-KEM-512} \cite{nist_fips203,rfc7748} for key encapsulation
+and \texttt{Ed25519 + ML-DSA-44} \cite{nist_fips204,rfc8032} for Tier-2
+membership operations. This hybrid ``AND'' construction addresses two
+symmetric risks simultaneously: (i) preventing a future quantum
+adversary from inverting exposed classical public keys
+(\texttt{X25519}/\texttt{Ed25519}) back to their private keys for
+retroactive decryption or active identity forgery, and (ii) preserving
+full 128-bit classical security if an unforeseen cryptanalytic break
+weakens the younger NIST module-lattice assumptions before decades of
+maturation. Under \texttt{PQ-DualTier}, Tier-1 \texttt{PQ-HMAC} resists
 external quantum forgery whenever receivers hold a synchronized 256-bit
 \texttt{reunion\_auth\_key}. Wideband RF jamming falls outside
 cryptographic scope.
@@ -282,15 +304,23 @@ defense from pre-ban insider revocation abuse, post-revoke partitioned
 Tier-1 fallback windows, and shared-key data-plane impersonation, all
 detailed in Section~VII.
 
-Against physical memory inspection and device capture, we deliberately
-omit software RAM obfuscation (which cannot withstand full-chip readouts
-or side-channel attacks) and delegate at-rest protection to standard
-hardware roots of trust (\texttt{Secure Boot v2}, AES-XTS
-\texttt{Flash Encryption}, \texttt{JTAG\_DISABLE} eFuses, or an
-optional discrete Secure Element). In software, our firmware minimizes
-resident key exposure via seed-only ephemeral expansion (0 B idle
-\texttt{mlkem\_dk}/\texttt{mldsa\_sk} in DRAM) and immediate
-\texttt{mbedtls\_platform\_zeroize} of transient buffers \cite{halderman2009lest}.
+Against physical memory inspection and device capture, software RAM
+obfuscation is fundamentally insufficient against bus probing, full-chip
+flash readouts, or side-channel attacks. Accordingly, our security model
+mandates that the swarm \emph{Root of Trust}---each UAV's long-term
+\texttt{Ed25519}/\texttt{ML-DSA-44} identity seeds, pre-mission CA trust
+anchor, and monotonic replay counters---be protected by a
+tamper-resistant Hardware Security Module (HSM) (an onboard discrete
+HSM/Secure Element paired with MCU \texttt{Secure Boot v2}, AES-XTS
+\texttt{Flash Encryption}, and \texttt{JTAG\_DISABLE} eFuses, plus an
+offline ground HSM for \texttt{beekem\_keygen} provisioning). In
+software, our firmware minimizes live SRAM key residence via seed-only
+ephemeral expansion (0 B idle \texttt{mlkem\_dk}/\texttt{mldsa\_sk} in
+DRAM) and immediate \texttt{mbedtls\_platform\_zeroize} of transient
+buffers \cite{halderman2009lest}. Our bench prototype runs on bare
+\texttt{ESP32-D0WD-V3}/\texttt{ESP32-C3} devkits without an external HSM
+IC wired yet; this hardware integration gap is audited transparently in
+Section~VII.
 
 \section{Protocol, Lifecycle, and Wire Co-Design}
 
@@ -604,10 +634,10 @@ KiB active TreeRAM at boot (-90.2\%) and 12.28 KiB all-rotated
 \label{fig:beekem_memory_architecture}
 \end{figure*}
 
-\subsection{Seed-Only Ephemeral Key Expansion and Hardware Root of Trust}
+\subsection{Seed-Only Ephemeral Key Expansion and HSM-Backed Root of Trust}
 
 Rather than caching expanded lattice secret keys in SRAM or introducing
-software RAM obfuscation, \texttt{beekem\_esp32.h} relies on
+fragile software RAM obfuscation, \texttt{beekem\_esp32.h} relies on
 \emph{Seed-Only Ephemeral Expansion} backed by zeroizing 32-byte
 \texttt{KeySlot32} containers and hardware TRNG entropy
 (\texttt{esp\_random()} \cite{espressif_rng}). Four 1,632-byte \texttt{ML-KEM-512}
@@ -629,19 +659,22 @@ derived transiently on the heap (leaving the 8 KiB FreeRTOS
 traffic, constant-time software ChaCha20-Poly1305 avoids AES table
 cache-timing leakage \cite{bernstein2005cache} and preserves 256-bit keys against Grover
 search \cite{grover1996fast}, subject to strict nonce uniqueness \cite{nist_sp800_38d,joux2006authentication}.
-Physical at-rest key security delegates to standard Espressif hardware
+Physical at-rest protection of the swarm root of trust
+(\texttt{Ed25519}/\texttt{ML-DSA-44} identity seeds, pre-mission CA
+trust anchor, and persistent monotonic counters) is delegated to an
+onboard tamper-resistant HSM/Secure Element combined with MCU hardware
 eFuses (\texttt{Secure Boot v2}, AES-XTS \texttt{Flash Encryption},
-\texttt{JTAG\_DISABLE}) or a discrete Secure Element rather than
-software memory masking.
+\texttt{JTAG\_DISABLE}) rather than software memory masking.
 
 \section{Experimental Evaluation}
 
 \subsection{Testbed, Multi-MCU Footprints, and Measurement Provenance}
 
-We separate four validation tiers. First, compiled PlatformIO firmware
-builds (\texttt{pio\ run}, \texttt{MODE\_PQ\_DUAL\_TIER} default, zero
-software vault overhead) report exact static RAM and flash footprints
-across both \texttt{ESP32-D0WD-V3} (240 MHz dual-core Xtensa LX6) and
+We separate four validation tiers, all collected directly on clean,
+non-obfuscated firmware builds (\texttt{MODE\_PQ\_DUAL\_TIER} default,
+zero software RAM vault). First, compiled PlatformIO firmware builds
+(\texttt{pio\ run}) report exact static RAM and flash footprints across
+both \texttt{ESP32-D0WD-V3} (240 MHz dual-core Xtensa LX6) and
 \texttt{ESP32-C3} (160 MHz single-core RISC-V). Second, live physical
 tests on BOTH attached boards measure 500-iteration AEAD throughput
 (\texttt{SmepEngine::run\_on\_device\_benchmark}, 28-B payload, timed
@@ -651,16 +684,17 @@ via \texttt{esp\_timer\_get\_time()}), 20-iteration direct
 primitives, and full over-the-air 2.4 GHz native ESP-NOW broadcast
 interoperability (\texttt{ESP32-D0WD-V3} \texttt{Leaf\ \#0}
 \(\leftrightarrow\) \texttt{ESP32-C3} \texttt{Leaf\ \#1}, \(N=4\)).
-Third, single-board \texttt{ESP32-D0WD-V3} Wi-Fi UDP HIL runs enforcing
-250-byte \texttt{"SC"} control chunks provide scaling
+Third, fresh no-vault single-board \texttt{ESP32-D0WD-V3} Wi-Fi UDP HIL
+runs enforcing 250-byte \texttt{"SC"} control chunks provide scaling
 (\(N \in \{4, 8, 16\}\)), \(N=8\) split/merge, and 0\%--15\% broadcast
-loss curves (\texttt{logs/beekem\_eval\_phase2\_pq.json},
-\texttt{logs/beekem\_eval\_phase1.json}, recorded prior to removing the
-software vault; control-plane PQC math is unchanged). Fourth, 58 Rust
-tests (including OpenSSL 4.0.3 FIPS 203/204 KATs) and 7 C++17-to-Rust
-interop suites verify \texttt{PQ-DualTier}, Dynamic Join, anti-ghosting,
-structural anti-downgrade, and \texttt{BKN1} NACK parity. Table~I lists
-the hardware setup and compiled footprints.
+loss curves (\texttt{logs/beekem\_eval\_phase2\_pq.json}, alongside the
+historical Phase 1 classical 2-chunk loss reference
+\texttt{logs/beekem\_eval\_phase1.json}). Fourth, 58 Rust tests
+(including OpenSSL 4.0.3 FIPS 203/204 KATs), 7 C++17-to-Rust interop
+suites, and the live \texttt{esp32\_hardware} HIL suite verify
+\texttt{PQ-DualTier}, Dynamic Join, anti-ghosting, structural
+anti-downgrade, and \texttt{BKN1} NACK parity. Table~I lists the
+hardware setup and compiled footprints.
 
 \begin{table*}[!t]
 \centering
@@ -800,8 +834,9 @@ triggered immediate key-slot zeroization with 0-op PCS on the banned
 
 \begin{table*}[!t]
 \centering
-\caption{Physical \texttt{ESP32-D0WD-V3} Swarm Scaling
-(\(N = 4, 8, 16\); 20 Live Ops/Config; 0 B Idle \texttt{mlkem\_dk})}
+\caption{Physical \texttt{ESP32-D0WD-V3} Swarm Scaling Without Software
+Vault (\(N = 4, 8, 16\); 20 Live Ops/Config; 0 B Idle
+\texttt{mlkem\_dk})}
 \label{tab:t4}
 \footnotesize
 \setlength{\tabcolsep}{4pt}
@@ -810,18 +845,18 @@ triggered immediate key-slot zeroization with 0-op PCS on the banned
 \toprule
 \textbf{Mode \& Size} & \textbf{Genesis \texttt{TreeRAM}} & \textbf{PQ \texttt{ek} Heap} & \textbf{Genesis Free Heap} & \textbf{\texttt{BKO1} Wire (Chunks)} & \textbf{\texttt{Ed25519} Verify} & \textbf{KEM + Path} & \textbf{Total ESP32 CPU} & \textbf{OTA RTT (Mean / p50)} \\
 \midrule
-\texttt{Classical} \(N=4\) & 1,724 B (1.68 KiB) & 0 B & 203.93 KiB & 307 B (2 ch) & \(97.1 \pm 1.3\) ms & \(97.8 \pm 0.0\) ms & \(197.5 \pm 1.3\) ms & 222.8 / 212.6 ms \\
-\texttt{Classical} \(N=8\) & 3,676 B (3.59 KiB) & 0 B & 203.93 KiB & 378 B (2 ch) & \(97.0 \pm 1.5\) ms & \(130.4 \pm 0.0\) ms & \(231.1 \pm 1.5\) ms & 256.4 / 245.6 ms \\
-\texttt{Classical} \(N=16\) & 7,580 B (7.40 KiB) & 0 B & 203.93 KiB & 449 B (2 ch) & \(96.9 \pm 1.1\) ms & \(163.0 \pm 0.0\) ms & \(265.2 \pm 1.1\) ms & 288.6 / 280.7 ms \\
-\textbf{\texttt{PQ-Hybrid} \(N=4\)} & \textbf{2,588 B (2.53 KiB)} & \textbf{864 B} & \textbf{202.96 KiB} & \textbf{3,443 B (15 ch)} & \textbf{\(97.8 \pm 1.4\) ms} & \textbf{\(130.4 \pm 0.0\) ms} & \textbf{\(233.8 \pm 1.4\) ms (+18.4\%)} & \textbf{287.6 / 284.2 ms} \\
-\textbf{\texttt{PQ-Hybrid} \(N=8\)} & \textbf{6,972 B (6.81 KiB)} & \textbf{3,296 B} & \textbf{200.52 KiB} & \textbf{5,082 B (21 ch)} & \textbf{\(98.5 \pm 1.2\) ms} & \textbf{\(178.2 \pm 0.1\) ms} & \textbf{\(287.1 \pm 1.2\) ms (+24.2\%)} & \textbf{364.2 / 356.5 ms} \\
-\textbf{\texttt{PQ-Hybrid} \(N=16\)} & \textbf{16,508 B (16.12 KiB)} & \textbf{8,928 B} & \textbf{194.11 KiB} & \textbf{6,721 B (28 ch)} & \textbf{\(99.5 \pm 1.2\) ms} & \textbf{\(225.9 \pm 0.1\) ms} & \textbf{\(344.7 \pm 1.2\) ms (+30.0\%)} & \textbf{453.4 / 437.2 ms} \\
+\texttt{Classical} \(N=4\) & 1,724 B (1.68 KiB) & 0 B & 231.50 KiB & 307 B (2 ch) & \(97.2 \pm 1.3\) ms & \(97.8 \pm 0.0\) ms & \(196.8 \pm 1.3\) ms & 241.4 / 226.3 ms \\
+\texttt{Classical} \(N=8\) & 3,676 B (3.59 KiB) & 0 B & 230.97 KiB & 378 B (2 ch) & \(97.2 \pm 1.1\) ms & \(130.3 \pm 0.0\) ms & \(230.0 \pm 1.1\) ms & 278.5 / 260.9 ms \\
+\texttt{Classical} \(N=16\) & 7,580 B (7.40 KiB) & 0 B & 230.90 KiB & 449 B (2 ch) & \(96.6 \pm 1.0\) ms & \(162.9 \pm 0.0\) ms & \(263.2 \pm 1.0\) ms & 306.4 / 292.5 ms \\
+\textbf{\texttt{PQ-Hybrid} \(N=4\)} & \textbf{2,588 B (2.53 KiB)} & \textbf{864 B} & \textbf{229.94 KiB} & \textbf{3,443 B (15 ch)} & \textbf{\(98.0 \pm 1.5\) ms} & \textbf{\(130.4 \pm 0.0\) ms} & \textbf{\(233.4 \pm 1.5\) ms (+18.6\%)} & \textbf{298.7 / 293.6 ms} \\
+\textbf{\texttt{PQ-Hybrid} \(N=8\)} & \textbf{6,972 B (6.81 KiB)} & \textbf{3,296 B} & \textbf{224.58 KiB} & \textbf{5,082 B (21 ch)} & \textbf{\(98.9 \pm 1.4\) ms} & \textbf{\(178.2 \pm 0.1\) ms} & \textbf{\(286.6 \pm 1.4\) ms (+24.6\%)} & \textbf{371.0 / 364.8 ms} \\
+\textbf{\texttt{PQ-Hybrid} \(N=16\)} & \textbf{16,508 B (16.12 KiB)} & \textbf{8,928 B} & \textbf{217.36 KiB} & \textbf{6,721 B (28 ch)} & \textbf{\(99.7 \pm 1.3\) ms} & \textbf{\(225.8 \pm 0.0\) ms} & \textbf{\(343.2 \pm 1.3\) ms (+30.4\%)} & \textbf{472.9 / 484.1 ms} \\
 \bottomrule
 \end{tabular}%
 }
 \end{table*}
 
-Enabling \texttt{ML-KEM-512} adds 36.3--79.6 ms (+18.4\%--30.0\%)
+Enabling \texttt{ML-KEM-512} adds 36.6--80.0 ms (+18.6\%--30.4\%)
 because NTT polynomial arithmetic over
 \(\mathbb{Z}_{3329}[X]/(X^{256}+1)\) runs in \textasciitilde15 ms/level
 on 32-bit Xtensa registers, whereas our Arduino
@@ -829,12 +864,13 @@ on 32-bit Xtensa registers, whereas our Arduino
 ms per \texttt{X25519} scalar multiply and \textasciitilde97 ms per
 \texttt{Ed25519} verify (an unoptimized denominator that makes the
 \emph{percentage} PQ surcharge appear smaller than against an
-assembly-tuned classical library).
+assembly-tuned classical library), while leaving 217.4--231.5 KiB of
+free heap across \(N \in \{4, 8, 16\}\).
 
 \begin{table*}[!t]
 \centering
-\caption{Split, Merge, and Dual-Tier Operation Costs (UDP HIL \(N = 8\),
-Live Two-Board ESP-NOW \(N = 4\), and C++17/Rust Parity)}
+\caption{Split, Merge, and Dual-Tier Operation Costs (Clean UDP HIL
+\(N = 8\), Live Two-Board ESP-NOW \(N = 4\), and C++17/Rust Parity)}
 \label{tab:t5}
 \footnotesize
 \setlength{\tabcolsep}{4pt}
@@ -843,8 +879,8 @@ Live Two-Board ESP-NOW \(N = 4\), and C++17/Rust Parity)}
 \toprule
 \textbf{Operation \& Auth Tier} & \textbf{Wire Size (\(\le 250\)-B Chunks)} & \textbf{Backward Secrecy \& Convergence} & \textbf{Measured Silicon Compute / Provenance} \\
 \midrule
-\texttt{Classical} Split / 2-Way Merge (\(N=8\)) & 340 B (2 ch) / 394 B (2 ch) & 20 / 20 (100\%, HIL) & \(325.76 \pm 0.02\) ms ESP32 create merge \\
-\texttt{PQ-Hybrid} Split / 2-Way Merge (\(N=8\)) & 4,276 B (18 ch) / 5,098 B (22 ch) & 20 / 20 (100\%, HIL) & \(427.08 \pm 0.13\) ms ESP32 create merge \\
+\texttt{Classical} Split / 2-Way Merge (\(N=8\)) & 340 B (2 ch) / 394 B (2 ch) & 20 / 20 (100\%, HIL) & \(323.41 \pm 0.06\) ms ESP32 create merge \\
+\texttt{PQ-Hybrid} Split / 2-Way Merge (\(N=8\)) & 4,276 B (18 ch) / 5,098 B (22 ch) & 20 / 20 (100\%, HIL) & \(424.98 \pm 0.20\) ms ESP32 create merge \\
 \textbf{\texttt{PQ-DualTier} Tier-1 Update / Auto-Merge (ESP-NOW \(N=4\))} & \textbf{2,669 B (12 ch) / 2,685 B (12 ch)} & \textbf{100\% Live RF (\texttt{ESP32} \(\leftrightarrow\) \texttt{ESP32-C3})} & \textbf{Create 279.7 ms (ESP32) \(\rightarrow\) Dec 361.7 ms (C3)} \\
 \textbf{\texttt{PQ-DualTier} Tier-2 Leave/Ban (\texttt{ML-DSA-44}, \(N=4\) / \(N=8\))} & \textbf{5,057 B (21 ch) / 8,308 B (35 ch)} & \textbf{100\% Live RF + Quarantine + 0-op PCS} & \textbf{Create 430.5 ms (ESP32) \(\rightarrow\) Ver+Dec 450.7 ms (C3)} \\
 \textbf{\texttt{PQ-DualTier} Tier-2 Dynamic Join (\texttt{ML-DSA-44}, \(N=8\))} & \textbf{8,873 B (37 ch) / 9,679 B (40 ch)} & \textbf{100\% Pre-Join \& Split BS (58 Rust + 7 C++)} & \textbf{2,177-B \texttt{BkJoinPayload} + 2,420-B \texttt{ML-DSA-44} sig} \\
@@ -858,17 +894,16 @@ Campaign C injected uniform independent per-chunk drops
 comparing blind 1\ensuremath{\times} TX against 2\ensuremath{\times} jittered TX (Table~VI and Fig.~5;
 Classical 2-chunk loss values are taken from Phase 1
 \texttt{logs/beekem\_eval\_phase1.json}, pre-shared-ephemeral 442 B,
-while \texttt{PQ-Hybrid} 21-chunk runs come from Phase 2). At 5\% chunk
-loss, 2\ensuremath{\times} jittered broadcast lifts 21-chunk \texttt{PQ-Hybrid} delivery
-from 40.0\% to 100.0\% (15/15). At 10\%--15\% loss, blind 1\ensuremath{\times} fails
-(0/15) and 2\ensuremath{\times} falls to 53.3\%--60.0\% (the non-monotonic 10\% vs.~15\%
-point estimates reflect binomial variance at \(n=15\) trials). Adding
-the 16-byte \texttt{BKN1} selective chunk-bitmap NACK recovers a
-35-chunk Tier-2 \texttt{ML-DSA-44} Leave with 5 dropped chunks (14.3\%
-loss) by resending only those 5 chunks (-85.7\% retransmission airtime
-vs.~a full 35-chunk \texttt{BKQ1} pull). Both Rust and C++17
-\texttt{Reassembler} parity for \texttt{BKN1} are verified in
-\texttt{tests/beekem\_tests.rs} and \texttt{tests/cpp\_interop.rs}.
+while \texttt{PQ-Hybrid} 21-chunk runs come from clean Phase 2). At 5\%
+chunk loss, 2\ensuremath{\times} jittered broadcast lifts 21-chunk \texttt{PQ-Hybrid}
+delivery from 40.0\% to 100.0\% (15/15). At 10\%--15\% loss, blind 1\ensuremath{\times}
+fails (0/15) and 2\ensuremath{\times} falls to 53.3\% (8/15). Adding the 16-byte
+\texttt{BKN1} selective chunk-bitmap NACK recovers a 35-chunk Tier-2
+\texttt{ML-DSA-44} Leave with 5 dropped chunks (14.3\% loss) by
+resending only those 5 chunks (-85.7\% retransmission airtime vs.~a full
+35-chunk \texttt{BKQ1} pull). Both Rust and C++17 \texttt{Reassembler}
+parity for \texttt{BKN1} are verified in \texttt{tests/beekem\_tests.rs}
+and \texttt{tests/cpp\_interop.rs}.
 
 \begin{figure*}[!t]
 \centering
@@ -880,7 +915,7 @@ KEM/Path CPU and OTA RTT alongside direct 20-iter \texttt{ML-DSA-44}
 verify and expand+sign timings. (b) Strictly proportional same-\(N\)
 active TreeRAM (6.81 KiB boot / 12.28 KiB all-rotated vs.~69.59 KiB
 naive at \(N=8\); 16.12 KiB vs.~129.78 KiB at \(N=16\)) and measured
-ESP32-authored 2-way merge latency (325.8 ms vs.~427.1 ms). (c)
+ESP32-authored 2-way merge latency (323.4 ms vs.~425.0 ms). (c)
 Unacknowledged 250-B HIL broadcast delivery at 0\%--15\% injected drop
 rate alongside the analytical lossless-NACK \texttt{BKN1} lower bound.}
 \label{fig:beekem_eval}
@@ -901,7 +936,7 @@ rate alongside the analytical lossless-NACK \texttt{BKN1} lower bound.}
 \textbf{0\%} & 100.0\% / 100.0\% & 100.0\% & 100.0\% (15/15) & 0 chunks resent \\
 \textbf{5\%} & 100.0\% / 100.0\% & 40.0\% (6/15) & 100.0\% (15/15) & \textasciitilde1.1 ch (21-ch Tier-1) / \textasciitilde1.8 ch (35-ch Tier-2) \\
 \textbf{10\%} & 46.7\% / 100.0\% & 0.0\% (0/15) & 53.3\% (8/15) & \textasciitilde2.1 ch (21-ch Tier-1) / \textasciitilde3.5 ch (35-ch Tier-2) \\
-\textbf{15\%} & 86.7\% / 100.0\% & 0.0\% (0/15) & 60.0\% (9/15) & \textasciitilde3.2 ch (21-ch Tier-1) / \textasciitilde5.3 ch (35-ch Tier-2; 5/35 verified in C++/Rust) \\
+\textbf{15\%} & 86.7\% / 100.0\% & 0.0\% (0/15) & 53.3\% (8/15) & \textasciitilde3.2 ch (21-ch Tier-1) / \textasciitilde5.3 ch (35-ch Tier-2; 5/35 verified in C++/Rust) \\
 \bottomrule
 \end{tabular}%
 }
@@ -934,7 +969,7 @@ Deployment Problems}
 \textbf{2. Unilateral Insider Mass-Revocation \& Quarantine Deadlock} & Any active leaf can sign a valid Tier-2 \texttt{OP\_FLAG\_REVOKE} banning honest teammates. Conversely, dropping \texttt{is\_revoked(author)} ops prior to DAG insertion can stall honest descendants authored in a sibling partition before revocation propagated. & Revoked-author quarantine stops post-ban DAG forks and \texttt{BKB1} beacon spam; slot-overwrite joins (\texttt{joined\_mask} check) and silent ghosting are rejected. & \textbf{Unsolved:} Require \(t\)-of-\(m\) quorum witness signatures for permanent bans, and store revoked ancestors as stripped DAG tombstones (preserving parent links without installing keys). \\
 \textbf{3. Unauthenticated \texttt{BKN1}/\texttt{BKQ1}/\texttt{"SC"} DoS, Amplification \& Jamming} & Unauthenticated 16-B \texttt{BKN1} with \texttt{missing\_mask = \textasciitilde{}0} forces all \(N\) caching peers to rebroadcast 8,873 B (up to \(554\times N\) amplification). Single-slot \texttt{"SC"} \texttt{Reassembler} can be reset by one spoofed 10-B chunk every 50 ms; plaintext \texttt{total\_chunks}/\texttt{op\_flags} let a reactive jammer target only 35--37 ch Tier-2 bursts; replayable \texttt{BKB1} beacons (without per-MAC RSSI filtering) can suppress splits or saturate CPU at 11 beacons/s. & \texttt{BKN1} cuts random-loss retransmissions \textasciitilde85\%; \texttt{Ed25519} runs before \texttt{ML-DSA-44}/\texttt{ML-KEM-512}; \texttt{esp32dev\_espnow} keeps \texttt{WiFi.setSleep(false)} for TRNG entropy. & \textbf{Unsolved:} Authenticate/rate-limit \texttt{BKN1}/\texttt{BKQ1} with randomized backoff; use multi-slot LRU reassembly, monotonic \texttt{BKB1} nonces, ESP-IDF v5 per-packet \texttt{rx\_ctrl-\textgreater{}rssi}, and ESP-NOW v2 (1,470-B MTU) or FHSS PHY. \\
 \textbf{4. Peak Transient Heap (\textasciitilde75 KiB), Blocking Sign Latency \& Bounded Horizon} & \texttt{MlDsa44::VerifyWork} allocates 16.12 KiB, while Tier-2 signing (\texttt{SignWork} 52.68 KiB + \texttt{DsaBuf} 3.87 KiB + \texttt{CreateScratch} 3.66 KiB + \texttt{out} 15.49 KiB) peaks near 75 KiB transient heap and averages 152.5 ms (\texttt{ESP32-D0WD-V3}) or 343.9 ms (\texttt{ESP32-C3}) on the main task (risking \texttt{RX\_Q\_CAP = 16} overflow during bursts). Hard limits (\texttt{MAX\_CHUNKS = 64} = 15,488 B, \texttt{MAX\_CACHED\_RAW = 4}, \texttt{MAX\_DAG\_OPS = 64}, fixed 16 non-reclaimable slots) overflow on dense \(N=16\) Tier-2 ops or \(\ge 5\)-op isolated partitions. & Direct 20-iter \texttt{ML-KEM-512} and \texttt{ML-DSA-44} sign/verify plus live 21-chunk Tier-2 bans verified on both Xtensa and RISC-V with \textgreater125 KiB min free heap and 0 stack overflows. & \textbf{Unsolved:} Replace dynamic \texttt{new[]}/\texttt{delete[]} with a static scratch slab; use hedged FIPS 204 signing (\texttt{esp\_fill\_random} instead of \texttt{zero\_rnd}); add snapshot sync and slot reclamation; pin crypto to Core 0 on dual-core MCUs (or yield-slice on single-core RISC-V). \\
-\textbf{5. Hardware Root of Trust, Brownout Nonce Reuse \& Shared-Key Data Plane} & Prototype seeds sit in unencrypted \texttt{.rodata} with \texttt{mldsa\_seed} derived from \texttt{ed25519\_seed}; \texttt{reunion\_auth\_key} (32 B) and sibling \texttt{extra\_seed} (up to 384 B) remain in DRAM. Shared-key \texttt{Group\ SMEP-BK} provides group auth only (an insider can spoof \texttt{sender\_leaf}/\texttt{SYSID} or poison replay windows) and lacks an intra-epoch ratchet; brownouts reset volatile RAM counters \cite{nist_sp800_38d,joux2006authentication}. & 0 B idle \texttt{mlkem\_dk}/\texttt{mldsa\_sk} via seed-only expansion + \texttt{mbedtls\_platform\_zeroize}; 32-bit \texttt{key\_id} collides negligibly inside the 4-slot ring. & \textbf{Unsolved:} Provision independent seeds in Flash-Encrypted NVS, burn \texttt{JTAG\_DISABLE}/Secure Boot v2 eFuses (plus discrete Secure Element if physical side-channel resistance is required), persist NVS monotonic counters, and add per-sender key chains for insider data-plane auth. \\
+\textbf{5. HSM Root of Trust, Brownout Nonce Reuse \& Shared-Key Data Plane} & Bench devkits store prototype seeds in unencrypted \texttt{.rodata} with \texttt{mldsa\_seed} derived from \texttt{ed25519\_seed}; \texttt{reunion\_auth\_key} (32 B) and sibling \texttt{extra\_seed} (up to 384 B) remain in DRAM. Shared-key \texttt{Group\ SMEP-BK} provides group auth only (an insider can spoof \texttt{sender\_leaf}/\texttt{SYSID} or poison replay windows) and lacks an intra-epoch ratchet; brownouts reset volatile RAM counters \cite{nist_sp800_38d,joux2006authentication}. & 0 B idle \texttt{mlkem\_dk}/\texttt{mldsa\_sk} via seed-only expansion + \texttt{mbedtls\_platform\_zeroize}; 32-bit \texttt{key\_id} collides negligibly inside the 4-slot ring. & \textbf{Unsolved:} Protect the swarm root of trust (independent \texttt{Ed25519}/\texttt{ML-DSA-44} identity seeds, CA trust anchor, monotonic counters) inside an onboard tamper-resistant HSM/Secure Element paired with MCU \texttt{Secure Boot v2}/AES-XTS \texttt{Flash Encryption}/\texttt{JTAG\_DISABLE} eFuses and an offline provisioning HSM, and add per-sender key chains for insider data-plane auth. \\
 \textbf{6. Pre-Join Provisioning, Asymmetric RF \& Bench-Scale Trial Scope} & Prototype outside reinforcements still receive \texttt{initial\_secret} in test setup (violating strict pre-join BS unless provisioned with public Genesis keys only); \texttt{SwarmPartitionTracker} ignores peer \texttt{active\_mask} on asymmetric RF links; live ESP-NOW trials ran on 2 bench boards (\texttt{ESP32-D0WD-V3} \(\leftrightarrow\) \texttt{ESP32-C3}) rather than multi-node outdoor flights. & 58 Rust tests, 7 bit-exact C++17 interop tests, and live two-board heterogeneous ESP-NOW trials (18.0\%--19.8\% RAM) verify wire, RF, and crypto parity. & \textbf{Open validation gap:} Provision public-only Genesis trees to reinforcements with receiver-verified CA certificates, check bidirectional \texttt{active\_mask} on beacons, run outdoor multi-UAV ESP-NOW v2 flights, and formalize backward secrecy in Tamarin/ProVerif. \\
 \bottomrule
 \end{tabularx}
@@ -958,25 +993,27 @@ group key agreement can run within the SRAM, flash, and 250-byte framing
 constraints of both \texttt{ESP32-D0WD-V3} and \texttt{ESP32-C3}.
 Combining conflict-key trees over a causal DAG, order-independent
 subtree covered-mask resolution, monotonic CRDT revocations, and
-\texttt{PQ-DualTier} authentication lets disconnected UAV sub-swarms
-rekey, admit mid-flight reinforcements, ban captured members, preserve
-cross-partition backward secrecy, and reunite in one \(O(\log N)\)
-broadcast merge while reserving 2,420-byte \texttt{ML-DSA-44} signatures
-for high-stakes membership transitions. Four-state \texttt{EkKind}
-storage with zero-copy Flash DROM \texttt{ML-KEM-512}/\texttt{ML-DSA-44}
-rosters and seed-only ephemeral key expansion cut active same-\(N\) boot
-tree SRAM by 90.2\% at \(N=8\) (6.81 KiB) and 87.6\% at \(N=16\) (16.12
-KiB) with zero idle expanded lattice secret keys in DRAM, fitting in
-18.0\%--19.8\% static SRAM and validated over live two-board
-heterogeneous 2.4 GHz ESP-NOW.
+defense-in-depth hybrid authentication (\texttt{X25519 + ML-KEM-512}
+and \texttt{Ed25519 + ML-DSA-44} inside \texttt{PQ-DualTier}) guards
+simultaneously against quantum public-to-private key inversion and
+unforeseen weaknesses in younger lattice assumptions while reserving
+2,420-byte \texttt{ML-DSA-44} signatures for high-stakes membership
+transitions. Four-state \texttt{EkKind} storage with zero-copy Flash
+DROM \texttt{ML-KEM-512}/\texttt{ML-DSA-44} rosters and seed-only
+ephemeral key expansion cut active same-\(N\) boot tree SRAM by 90.2\%
+at \(N=8\) (6.81 KiB) and 87.6\% at \(N=16\) (16.12 KiB) with zero idle
+expanded lattice secret keys in DRAM, fitting in 18.0\%--19.8\% static
+SRAM (217--232 KiB free heap) across clean HIL and live two-board
+heterogeneous 2.4 GHz ESP-NOW trials.
 
 Remaining work for field deployment centers on closing the gaps
-identified in Section~VII: quorum-signed revocations and DAG tombstones,
-per-frontier Tier-1 authentication state, authenticated rate-limited
+identified in Section~VII: onboard tamper-resistant HSM root-of-trust
+integration (paired with MCU eFuse lockdown and NVS/HSM monotonic
+counters), quorum-signed revocations and DAG tombstones, per-frontier
+Tier-1 authentication state, authenticated rate-limited
 \texttt{BKN1}/multi-slot reassembly, static scratch-slab allocators with
-hedged FIPS 204 signing, NVS counter persistence with eFuse lockdown,
-outdoor multi-UAV ESP-NOW v2 flight trials, and mechanized
-Tamarin/ProVerif proofs.
+hedged FIPS 204 signing, outdoor multi-UAV ESP-NOW v2 flight trials, and
+mechanized Tamarin/ProVerif proofs.
 
 \section*{Data and Code Availability}
 
