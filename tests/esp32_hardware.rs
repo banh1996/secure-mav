@@ -7,9 +7,9 @@
 use ed25519_dalek::{Signer, SigningKey};
 use sec_mavlink::crypto::aead::CipherSuite;
 use sec_mavlink::crypto::beekem::{
-    cipher_to_u8, derive_mlkem_from_seed, derive_x25519_from_seed, hex_decode, packetize_beekem,
-    ApplyOpOutcome, BeeKemDecryptStatus, BeeKemMember, BeeKemMode, BeeKemProvisioningConfig,
-    BeeKemReassembler,
+    cipher_to_u8, derive_mlkem_from_seed, derive_x25519_from_seed, hex_decode,
+    packetize_beekem_filtered, ApplyOpOutcome, BeeKemDecryptStatus, BeeKemMember, BeeKemMode,
+    BeeKemProvisioningConfig, BeeKemReassembler, SwarmFilterSlot,
 };
 use sec_mavlink::messages::standard::{Attitude, Heartbeat};
 use sha2::{Digest, Sha256};
@@ -66,8 +66,8 @@ fn drain(sock: &UdpSocket) {
     sock.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
 }
 
-fn send_chunked(sock: &UdpSocket, frame: &[u8]) {
-    let chunks = packetize_beekem(frame);
+fn send_chunked(sock: &UdpSocket, frame: &[u8], filter: &SwarmFilterSlot) {
+    let chunks = packetize_beekem_filtered(frame, filter);
     for (i, ch) in chunks.iter().enumerate() {
         assert!(ch.len() <= 250);
         sock.send(ch).unwrap();
@@ -200,16 +200,18 @@ fn physical_esp32_beekem_split_merge_and_security() {
 
         // 1. 2-Way Split: Partition A ({0..3}, includes ESP32 Leaf #3) vs Partition B ({4..7})
         let (_, op_a) = swarm[0].create_update(0x00F0, 0).unwrap();
+        let flt_a = swarm[0].last_op_tx_filter();
         for &i in &[1, 2, 3] {
             swarm[i].process_op(&op_a).unwrap();
         }
         drain(&sock);
-        send_chunked(&sock, &op_a);
+        send_chunked(&sock, &op_a, &flt_a);
         let ack_a = wait_bka9(&sock, 2000).expect("Expected op_a ACK");
         assert_eq!(ack_a.status, 1); // DECRYPTED
         assert_eq!(&ack_a.tree_hash_prefix, &swarm[leaf].tree_hash()[..8]);
 
         let (_, op_b) = swarm[4].create_update(0x000F, 0).unwrap();
+        let flt_b = swarm[4].last_op_tx_filter();
         for &i in &[5, 6, 7] {
             swarm[i].process_op(&op_b).unwrap();
         }
@@ -233,7 +235,7 @@ fn physical_esp32_beekem_split_merge_and_security() {
             swarm[i].process_op(&op_a).unwrap();
         }
         drain(&sock);
-        send_chunked(&sock, &op_b);
+        send_chunked(&sock, &op_b, &flt_b);
         let ack_b = wait_bka9(&sock, 2000).expect("Expected op_b ACK");
         assert_eq!(ack_b.status, 2); // CROSS_PART_NO_KEY!
         assert!(ack_b.conflicted);
@@ -255,7 +257,7 @@ fn physical_esp32_beekem_split_merge_and_security() {
         let dl = Instant::now() + Duration::from_millis(3000);
         while Instant::now() < dl && esp_merge_op.is_none() {
             if let Ok(n) = sock.recv(&mut buf) {
-                if let Some(full) = reasm.feed(&buf[..n]) {
+                if let Some(full) = reasm.feed_filtered(&buf[..n], &swarm[7]) {
                     if full.len() > 20 && &full[..4] == b"BKO1" {
                         esp_merge_op = Some(full);
                     }

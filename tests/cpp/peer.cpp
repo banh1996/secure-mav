@@ -94,10 +94,20 @@ int main() {
             }
         } else if (cmd == "BK_BUILD_NACK") {
             uint8_t nack[BeeKem::NACK_LEN];
-            if (reasm.build_chunk_nack(nack) == BeeKem::NACK_LEN) {
+            if (reasm.build_chunk_nack(now_ms, nack) == BeeKem::NACK_LEN) {
                 hex(nack, sizeof(nack));
             } else {
                 std::cout << "NONE";
+            }
+        } else if (cmd == "BK_VERIFY_BEACON") {
+            uint8_t sender = 0, unk_cnt = 0;
+            uint32_t plamp = 0;
+            uint16_t pact = 0, prev = 0;
+            uint8_t unk_heads[BeeKem::MAX_PARENTS][BeeKem::OP_ID_LEN];
+            if (leaf.process_beacon(bytes.data(), bytes.size(), &sender, &plamp, &pact, &prev, unk_heads, &unk_cnt)) {
+                std::cout << "OK " << (unsigned)sender;
+            } else {
+                std::cout << "REJECT";
             }
         } else if (cmd == "BK_MEM") {
             // Prints: <active_tree_ram_bytes> <active_pq_ek_bytes> <sizeof_BeeKemLeaf>
@@ -118,7 +128,11 @@ int main() {
             size_t full_len = 0;
             const uint8_t* full = nullptr;
             if (bytes.size() >= 2 && bytes[0] == 'S' && bytes[1] == 'C') {
-                full = reasm.feed_chunk(bytes.data(), bytes.size(), now_ms, &full_len);
+                full = reasm.feed_chunk_filtered(
+                    bytes.data(), bytes.size(), now_ms,
+                    leaf.cur_filter, leaf.prev_filter,
+                    leaf.strict_l2_filter_enabled(), &full_len
+                );
                 if (!full) {
                     std::cout << "MORE" << std::endl;
                     continue;

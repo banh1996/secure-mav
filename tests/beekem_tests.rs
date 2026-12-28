@@ -3,25 +3,26 @@
 
 use sec_mavlink::crypto::aead::CipherSuite;
 use sec_mavlink::crypto::beekem::{
-    create_test_beekem_swarm, packetize_beekem, ApplyOpOutcome, BeeKemDecryptStatus, BeeKemMember,
-    BeeKemMode, BeeKemReassembler,
+    create_test_beekem_swarm, packetize_beekem_filtered, ApplyOpOutcome, BeeKemDecryptStatus,
+    BeeKemMember, BeeKemMode, BeeKemReassembler,
 };
 use sec_mavlink::messages::standard::{Attitude, Heartbeat};
 
 fn broadcast_op_to(swarm: &mut [BeeKemMember], indices: &[usize], op_wire: &[u8]) {
-    let chunks = packetize_beekem(op_wire);
+    let author = op_wire[6] as usize;
+    let chunks = swarm[author].packetize_op(op_wire);
     for ch in &chunks {
-        assert!(ch.len() <= 250, "SMC1 chunk exceeded 250-B ESP-NOW MTU: {}", ch.len());
+        assert!(ch.len() <= 250, "SC chunk exceeded 250-B ESP-NOW MTU: {}", ch.len());
     }
     for &idx in indices {
         let mut reasm = BeeKemReassembler::new();
         let mut full = None;
         for ch in &chunks {
-            if let Some(f) = reasm.feed(ch) {
+            if let Some(f) = reasm.feed_filtered(ch, &swarm[idx]) {
                 full = Some(f);
             }
         }
-        let f = full.expect("Reassembly must succeed");
+        let f = full.expect("Authenticated SC reassembly must succeed");
         swarm[idx].process_op(&f).expect("process_op failed");
     }
 }
@@ -142,7 +143,7 @@ fn test_beekem_2way_split_cross_partition_backward_secrecy_and_merge() {
 
     // Leaf #0 triggers ONE BeeKEM Merge Update (`absent_mask = 0`, auto-binds BOTH heads!)
     let (_, op_merge) = swarm[0].create_update(0, 0).unwrap();
-    let merge_chunks = packetize_beekem(&op_merge);
+    let merge_chunks = swarm[0].packetize_op(&op_merge);
     println!(
         "[2-Way Merge N=8] op_merge={} B ({} x <=250B ESP-NOW chunks)",
         op_merge.len(),
@@ -238,7 +239,7 @@ fn test_beekem_3way_split_and_single_op_merge() {
 
     // Single merge update from Leaf #2 collapses ALL 3 branches in 1 op!
     let (_, op_m) = swarm[2].create_update(0, 0).unwrap();
-    let m_chunks = packetize_beekem(&op_m);
+    let m_chunks = swarm[2].packetize_op(&op_m);
     println!(
         "[3-Way Merge N=8] op_m={} B ({} x <=250B chunks)",
         op_m.len(),
@@ -324,7 +325,7 @@ fn test_beekem_asymmetric_and_interleaved_splits_covered_mask() {
         println!(
             "[Interleaved Split Merge N=8] op_m={} B ({} ch)",
             op_m.len(),
-            packetize_beekem(&op_m).len()
+            swarm[0].packetize_op(&op_m).len()
         );
         broadcast_op_to(&mut swarm, &[1, 2, 3, 4, 5, 6, 7], &op_m);
 
@@ -460,10 +461,11 @@ fn test_beekem_out_of_order_causal_buffer_and_beacon_sync() {
     );
     assert_eq!(swarm[3].pending.len(), 1);
 
-    // UAV #3 builds a 24-B BKQ1 sync request for id1, UAV #1 serves it from DAG cache!
+    // UAV #3 builds a 28-B authenticated BKQ1 sync request for id1, UAV #1 verifies & serves it!
     let req = swarm[3].build_sync_request(&id1);
-    let (gid, _, wanted) = BeeKemMember::parse_sync_request(&req).unwrap();
-    assert_eq!(gid, 0xBEE8);
+    let (matched_flt, req_leaf, wanted) = swarm[1].verify_sync_request(&req).unwrap();
+    assert_eq!(req_leaf, 3);
+    assert_eq!(matched_flt.wire_gid, swarm[3].current_wire_gid());
     assert_eq!(wanted, id1);
     let cached = swarm[1].get_cached_op(&wanted).expect("Cached op1").to_vec();
 
@@ -486,7 +488,7 @@ fn test_beekem_scaling_4_8_16_and_security() {
         let (mut swarm, _, _, _) =
             create_test_beekem_swarm(0xBEE9, n, BeeKemMode::Classical, CipherSuite::ChaCha20Poly1305);
         let (_, mut op) = swarm[0].create_update(0, 0).unwrap();
-        let chunks = packetize_beekem(&op);
+        let chunks = swarm[0].packetize_op(&op);
         println!(
             "[BeeKEM Classical N={:2}] Update BKO1={} B ({} x <=250B chunks)",
             n,
@@ -537,7 +539,7 @@ fn test_pq_beekem_2way_split_backward_secrecy_rootless_ek_and_merge() {
     let part_b = [4usize, 5, 6, 7];
 
     let (_, op_a1) = swarm[0].create_update(mask_of(&part_b), 0).unwrap();
-    let chunks_a1 = packetize_beekem(&op_a1);
+    let chunks_a1 = swarm[0].packetize_op(&op_a1);
     assert_eq!(op_a1.len(), 4276, "Rootless+SharedEph PQ Split BKO1 for N=8 should be exact 4,276 B!");
     assert_eq!(chunks_a1.len(), 18);
     broadcast_op_to(&mut swarm, &[1, 2, 3], &op_a1);
@@ -595,7 +597,7 @@ fn test_pq_beekem_2way_split_backward_secrecy_rootless_ek_and_merge() {
 
     // Single PQ-Hybrid Merge Op collapses conflict to 1 head
     let (_, op_merge) = swarm[0].create_update(0, 0).unwrap();
-    let merge_chunks = packetize_beekem(&op_merge);
+    let merge_chunks = swarm[0].packetize_op(&op_merge);
     println!(
         "[PQ-Hybrid 2-Way Merge N=8] op_merge={} B ({} x <=250B chunks)",
         op_merge.len(),
@@ -694,13 +696,13 @@ fn test_pq_beekem_interleaved_conflict_reclaim_double_merge_and_revocation() {
 /// 10. PQ-Hybrid Scaling (N = 4, 8, 16) + FIPS 203 ML-KEM-512 Implicit Rejection Tamper Check!
 #[test]
 fn test_pq_beekem_scaling_4_8_16_and_mlkem_cca2_tamper_rejection() {
-    for &(n, expected_bytes, expected_chunks) in &[(4usize, 3443usize, 15usize), (8, 5082, 21), (16, 6721, 28)] {
+    for &(n, expected_bytes, expected_chunks) in &[(4usize, 3443usize, 15usize), (8, 5082, 22), (16, 6721, 29)] {
         let (mut swarm, ed_seeds, _, _) =
             create_test_beekem_swarm(0xBE23, n, BeeKemMode::PqHybrid, CipherSuite::ChaCha20Poly1305);
         assert_eq!(swarm[0].active_pq_ek_bytes(), (2 * n - 2) * 800);
 
         let (_, op) = swarm[0].create_update(0, 0).unwrap();
-        let chunks = packetize_beekem(&op);
+        let chunks = swarm[0].packetize_op(&op);
         println!(
             "[BeeKEM PQ-Hybrid N={:2}] Update BKO1={} B ({} x <=250B chunks) | PQ_EK_RAM={} B",
             n,
@@ -760,7 +762,7 @@ fn test_pq_dual_tier_split_merge_lightweight_hmac_and_anti_downgrade() {
     assert_ne!(parsed_a1.op_flags & OP_FLAG_AUTH_PQ_HMAC, 0);
     assert_eq!(parsed_a1.op_flags & OP_FLAG_AUTH_MLDSA, 0);
     assert_eq!(op_a1.len(), 4276 + PQ_HMAC_LEN);
-    assert_eq!(packetize_beekem(&op_a1).len(), 18, "Tier-1 PQ-HMAC adds 0 extra ESP-NOW chunks!");
+    assert_eq!(swarm[0].packetize_op(&op_a1).len(), 19, "Tier-1 Split with 12-B authenticated SC chunks is 19 chunks!");
 
     // Tampered PQ-HMAC byte MUST fail even with valid Ed25519 signature
     let mut bad_mac = op_a1.clone();
@@ -798,7 +800,7 @@ fn test_pq_dual_tier_split_merge_lightweight_hmac_and_anti_downgrade() {
     assert_ne!(parsed_m.op_flags & OP_FLAG_AUTH_PQ_HMAC, 0);
     assert_eq!(parsed_m.op_flags & OP_FLAG_AUTH_MLDSA, 0);
     assert_eq!(op_merge.len(), 5098 + PQ_HMAC_LEN);
-    assert_eq!(packetize_beekem(&op_merge).len(), 22, "Normal Merge stays 22 chunks (+0 extra)!");
+    assert_eq!(swarm[0].packetize_op(&op_merge).len(), 22, "Normal Merge stays 22 chunks (+0 extra)!");
 
     broadcast_op_to(&mut swarm, &[1, 2, 3, 4, 5, 6, 7], &op_merge);
     for i in 1..8 {
@@ -828,7 +830,7 @@ fn test_pq_dual_tier_mldsa_leave_ban_pcs_and_revoked_author_quarantine() {
     println!(
         "[PQ-DualTier N=8 ML-DSA-44 Leave/Ban] {} B ({} x <=250B chunks)",
         op_ban.len(),
-        packetize_beekem(&op_ban).len()
+        swarm[0].packetize_op(&op_ban).len()
     );
 
     // Tampering with 1 byte of the ML-DSA-44 signature MUST be rejected
@@ -940,7 +942,7 @@ fn test_pq_dual_tier_concurrent_split_dynamic_join_and_post_change_merge() {
     println!(
         "[PQ-DualTier Dynamic Join #4] {} B ({} x <=250B chunks)",
         op_join4.len(),
-        packetize_beekem(&op_join4).len()
+        swarm[0].packetize_op(&op_join4).len()
     );
     // Sync DAG to #1 and #4 (#4 receives op_a1 for causal history, then op_join4 to enter A!)
     broadcast_op_to(&mut swarm, &[1], &op_join4);
@@ -1032,9 +1034,9 @@ fn test_pq_dual_tier_concurrent_split_dynamic_join_and_post_change_merge() {
     }
 }
 
-/// 14. 16-Byte `BKN1` Selective Chunk-Bitmap NACK Recovery on Tier-2 ML-DSA-44 Leave (31 chunks)!
-///     Simulates 16% packet loss (5/31 chunks dropped) and proves ONLY the 5 missing chunks are
-///     retransmitted instead of all 31 (`-83.9%` retransmission airtime)!
+/// 14. 20-Byte Authenticated `BKN1` Selective Chunk-Bitmap NACK Recovery on Tier-2 ML-DSA-44 Leave!
+///     Simulates packet loss (5/35 chunks dropped) and proves ONLY the 5 missing chunks are
+///     retransmitted via the authenticated filter slot (`-85.7%` retransmission airtime)!
 #[test]
 fn test_bkn1_selective_chunk_nack_recovery_on_mldsa_leave() {
     use sec_mavlink::crypto::beekem::{BeeKemReassembler, NACK_LEN};
@@ -1043,8 +1045,8 @@ fn test_bkn1_selective_chunk_nack_recovery_on_mldsa_leave() {
         create_test_beekem_swarm(0xBE34, 8, BeeKemMode::PqDualTier, CipherSuite::ChaCha20Poly1305);
 
     let (_, op_ban) = swarm[0].create_update(0, 1u16 << 7).unwrap();
-    let chunks = packetize_beekem(&op_ban);
-    assert!(chunks.len() >= 25, "ML-DSA-44 Leave should span ~31 chunks");
+    let chunks = swarm[0].packetize_op(&op_ban);
+    assert!(chunks.len() >= 25, "ML-DSA-44 Leave should span ~35 chunks");
 
     let dropped = [0usize, 5, 11, 19, chunks.len() - 1];
     let mut rx = BeeKemReassembler::new();
@@ -1052,26 +1054,36 @@ fn test_bkn1_selective_chunk_nack_recovery_on_mldsa_leave() {
         if dropped.contains(&idx) {
             continue;
         }
-        assert!(rx.feed(chunk).is_none());
+        assert!(rx.feed_filtered(chunk, &swarm[1]).is_none());
     }
     assert!(rx.is_incomplete());
 
-    // Receiver sends ONE 16-byte BKN1 Selective NACK
+    // Receiver sends ONE 20-byte authenticated BKN1 Selective NACK (rolling wire_gid + 4-B HMAC!)
     let nack = rx.build_chunk_nack().expect("incomplete reassembler must emit BKN1");
     assert_eq!(nack.len(), NACK_LEN);
-    let (gid, ftag, total, missing_mask) =
-        BeeKemReassembler::parse_chunk_nack(&nack).expect("parse BKN1");
-    assert_eq!(gid, 0xBE34);
+    let (matched_flt, ftag, total, missing_mask) =
+        swarm[0].verify_chunk_nack(&nack).expect("verify authenticated BKN1");
     assert_eq!(total as usize, chunks.len());
     assert_eq!(missing_mask.count_ones() as usize, dropped.len());
 
-    // Sender selectively retransmits ONLY the 5 missing chunks!
-    let resent = BeeKemReassembler::select_missing_chunks(&op_ban, ftag, total, missing_mask);
+    // Tampering 1 bit of BKN1 MUST fail authentication!
+    let mut bad_nack = nack;
+    bad_nack[10] ^= 0x01;
+    assert!(swarm[0].verify_chunk_nack(&bad_nack).is_none());
+
+    // Sender selectively retransmits ONLY the 5 missing chunks using the exact matched filter slot!
+    let resent = BeeKemReassembler::select_missing_chunks_filtered(
+        &op_ban,
+        &matched_flt,
+        ftag,
+        total,
+        missing_mask,
+    );
     assert_eq!(resent.len(), dropped.len());
 
     let mut reassembled = None;
     for pkt in &resent {
-        if let Some(done) = rx.feed(pkt) {
+        if let Some(done) = rx.feed_filtered(pkt, &swarm[1]) {
             reassembled = Some(done);
         }
     }
@@ -1181,4 +1193,179 @@ fn test_egm_hardening_beacon_revoke_join_overwrite_and_structural_merge_downgrad
         "OP_FLAG_JOIN targeting already-joined Leader #0 must be rejected!"
     );
     let _ = ed_seeds;
+}
+
+/// 16. Co-Channel `group_id` Collision Isolation, Obfuscated Wire-ID Rotation, Fast-Reject HMAC
+///     Gate, Post-Ban L2 Filter Eviction, and 2-Slot LRU Concurrent Multi-Frame Reassembly!
+#[test]
+fn test_group_id_obfuscation_cochannel_collision_and_2slot_lru_reassembler() {
+    use ed25519_dalek::SigningKey;
+    use sec_mavlink::crypto::beekem::{
+        derive_mldsa_from_seed, derive_mlkem_from_seed, derive_x25519_from_seed, SwarmFilterSlot,
+    };
+
+    // Build TWO completely independent swarms sharing the EXACT SAME mission group_id = 0xB331!
+    let shared_gid: u16 = 0xB331;
+    let (mut sw_a, ed_a, ls_a, _) =
+        create_test_beekem_swarm(shared_gid, 4, BeeKemMode::PqDualTier, CipherSuite::ChaCha20Poly1305);
+
+    // Swarm B has a DIFFERENT HSM initial_secret (0x99 instead of 0x77) but IDENTICAL group_id!
+    let init_b = [0x99u8; 32];
+    let mut ed_pks_b = Vec::new();
+    let mut x_pks_b = Vec::new();
+    let mut kem_eks_b = Vec::new();
+    let mut dsa_pks_b = Vec::new();
+    for i in 0..4 {
+        ed_pks_b.push(SigningKey::from_bytes(&ed_a[i]).verifying_key().to_bytes());
+        x_pks_b.push(derive_x25519_from_seed(&ls_a[i]).1);
+        kem_eks_b.push(*derive_mlkem_from_seed(&ls_a[i]).encapsulation_key().as_bytes());
+        dsa_pks_b.push(*derive_mldsa_from_seed(&ed_a[i]).verifying_key().as_bytes());
+    }
+    let mut sw_b: Vec<BeeKemMember> = (0..4)
+        .map(|i| {
+            BeeKemMember::new_from_mission_roster_full(
+                shared_gid,
+                4,
+                0x000F,
+                i,
+                BeeKemMode::PqDualTier,
+                CipherSuite::ChaCha20Poly1305,
+                ed_a[i],
+                ls_a[i],
+                &ed_pks_b,
+                &x_pks_b,
+                Some(&kem_eks_b),
+                Some(&dsa_pks_b),
+                &init_b,
+            )
+            .unwrap()
+        })
+        .collect();
+
+    // 1. Plaintext group_id MUST NOT appear on wire; Swarm A & B get distinct rolling wire_gids!
+    let wgid_a0 = sw_a[0].current_wire_gid();
+    let wgid_b0 = sw_b[0].current_wire_gid();
+    assert_ne!(wgid_a0, shared_gid, "wire_gid must obfuscate plaintext group_id!");
+    assert_ne!(wgid_a0, wgid_b0, "Independent co-channel swarms with same group_id must get distinct wire_gids!");
+
+    // 2. Group SMEP-BK telemetry obfuscates header bytes [10..12] (never leaks static 0xB331)!
+    let telem_a0 = sw_a[0].encrypt_group_mavlink(100, 1, &Heartbeat::new_quadrotor_active()).unwrap();
+    let telem_wgid_0 = u16::from_be_bytes([telem_a0[10], telem_a0[11]]);
+    assert_ne!(telem_wgid_0, shared_gid, "Data frame header must obfuscate group_id!");
+    assert!(matches!(
+        sw_a[1].decrypt_group_mavlink(&telem_a0),
+        BeeKemDecryptStatus::Ok { sender_leaf: 0, .. }
+    ));
+    let mut bad_telem = telem_a0.clone();
+    bad_telem[10] ^= 0x01;
+    assert!(matches!(sw_a[1].decrypt_group_mavlink(&bad_telem), BeeKemDecryptStatus::Rejected(_)));
+
+    // 3. Co-channel collision attack: even if Swarm B spoofs Swarm A's EXACT wire_gid,
+    //    BKB1, BKQ1, and "SC" chunks MUST be fast-rejected by the 32-bit HMAC gate!
+    let mut b_beacon = sw_b[0].create_beacon(0x0F);
+    assert!(sw_a[1].process_beacon(&b_beacon).is_err());
+    b_beacon[4..6].copy_from_slice(&wgid_a0.to_be_bytes()); // Force wire_gid collision!
+    assert!(sw_a[1].process_beacon(&b_beacon).is_err(), "Colliding wire_gid beacon must fail HMAC gate!");
+
+    let mut b_req = sw_b[0].build_sync_request(&sw_a[0].heads[0]);
+    b_req[4..6].copy_from_slice(&wgid_a0.to_be_bytes());
+    assert!(sw_a[1].verify_sync_request(&b_req).is_none(), "Colliding wire_gid BKQ1 must fail HMAC gate!");
+
+    // 4. Mid-reassembly hijacking resistance: start receiving legitimate Op_A1 on Swarm A[1],
+    //    bombard with colliding-wire_gid foreign "SC" chunks from Swarm B, then finish Op_A1!
+    let (_, op_a1) = sw_a[0].create_update(0, 0).unwrap();
+    let chunks_a1 = sw_a[0].packetize_op(&op_a1);
+    let (_, op_b1) = sw_b[0].create_update(0, 0).unwrap();
+    let mut bad_flt = sw_b[0].last_op_tx_filter();
+    bad_flt.wire_gid = wgid_a0; // Force identical wire_gid!
+    let forged_b_chunks = packetize_beekem_filtered(&op_b1, &bad_flt);
+
+    let mut reasm = BeeKemReassembler::new();
+    let mid = chunks_a1.len() / 2;
+    for ch in &chunks_a1[..mid] {
+        assert!(reasm.feed_filtered(ch, &sw_a[1]).is_none());
+    }
+    for fch in &forged_b_chunks {
+        assert!(reasm.feed_filtered(fch, &sw_a[1]).is_none());
+    }
+    let mut completed = None;
+    for ch in &chunks_a1[mid..] {
+        if let Some(full) = reasm.feed_filtered(ch, &sw_a[1]) {
+            completed = Some(full);
+        }
+    }
+    let full_a1 = completed.expect("Foreign colliding chunks must NOT corrupt in-progress reassembly!");
+    assert_eq!(full_a1, op_a1);
+    sw_a[1].process_op(&full_a1).unwrap();
+    sw_a[2].process_op(&full_a1).unwrap();
+    sw_a[3].process_op(&full_a1).unwrap();
+
+    // Data-plane obfuscated gid rotates on EVERY routine update, while control wire_gid stays stable for lagging peers!
+    let telem_a1 = sw_a[0].encrypt_group_mavlink(100, 1, &Heartbeat::new_quadrotor_active()).unwrap();
+    let telem_wgid_1 = u16::from_be_bytes([telem_a1[10], telem_a1[11]]);
+    assert_ne!(telem_wgid_1, telem_wgid_0, "Data-plane obf_gid must rotate on every OpId!");
+    assert_eq!(sw_a[0].current_wire_gid(), wgid_a0, "Routine Update keeps control wire_gid stable for lagging peers");
+
+    // 5. Converged Revoke (#3) rotates control wire_gid & filter_key automatically, while lagging honest #2
+    //    catches up seamlessly via prev_filter (2-slot ring)!
+    let old_flt_3: SwarmFilterSlot = sw_a[3].current_filter();
+    let old_beacon_3 = sw_a[3].create_beacon(0x0F);
+    let (_, op_ban3) = sw_a[0].create_update(0, 1u16 << 3).unwrap();
+    sw_a[1].process_op(&op_ban3).unwrap();
+    let wgid_after_ban3 = sw_a[0].current_wire_gid();
+    assert_ne!(wgid_after_ban3, wgid_a0, "Converged Revoke must rotate rolling wire_gid!");
+    assert_eq!(sw_a[1].current_wire_gid(), wgid_after_ban3);
+    // Revoked #3's beacon is immediately rejected!
+    assert!(sw_a[1].process_beacon(&old_beacon_3).is_err());
+
+    // Lagging honest #2 (still on wgid_a0) pulls op_ban3 via prev_filter!
+    let lag_req = sw_a[2].build_sync_request(&sw_a[0].heads[0]);
+    let (matched_prev, req_leaf, wanted_id) =
+        sw_a[0].verify_sync_request(&lag_req).expect("Lagging honest peer must pass via prev_filter!");
+    assert_eq!(req_leaf, 2);
+    assert_eq!(matched_prev.wire_gid, wgid_a0);
+    let cached = sw_a[0].get_cached_op(&wanted_id).unwrap().to_vec();
+    let lag_chunks = packetize_beekem_filtered(&cached, &matched_prev);
+    let mut reasm2 = BeeKemReassembler::new();
+    let mut got2 = None;
+    for ch in &lag_chunks {
+        if let Some(f) = reasm2.feed_filtered(ch, &sw_a[2]) {
+            got2 = Some(f);
+        }
+    }
+    sw_a[2].process_op(&got2.unwrap()).unwrap();
+    assert_eq!(sw_a[2].current_wire_gid(), wgid_after_ban3);
+
+    // 6. Second converged membership change (ban #2) pushes old_flt_3 completely out of the 2-slot ring!
+    let (_, op_ban2) = sw_a[0].create_update(0, 1u16 << 2).unwrap();
+    sw_a[1].process_op(&op_ban2).unwrap();
+    let stale_chunks = packetize_beekem_filtered(&op_ban2, &old_flt_3);
+    let mut reasm_ev = BeeKemReassembler::new();
+    for ch in &stale_chunks {
+        assert!(reasm_ev.feed_filtered(ch, &sw_a[1]).is_none(), "Evicted filter key must be rejected at L2 gate!");
+    }
+
+    // 7. 2-Slot LRU Reassembler: interleave chunks of 2 distinct valid concurrent ops -> BOTH complete!
+    let (_, op_c1) = sw_a[0].create_update(mask_of(&[1]), 0).unwrap();
+    let (_, op_c2) = sw_a[1].create_update(mask_of(&[0]), 0).unwrap();
+    let ch_c1 = sw_a[0].packetize_op(&op_c1);
+    let ch_c2 = sw_a[1].packetize_op(&op_c2);
+    let mut lru = BeeKemReassembler::new();
+    let mut got_c1 = None;
+    let mut got_c2 = None;
+    let max_len = ch_c1.len().max(ch_c2.len());
+    for i in 0..max_len {
+        if i < ch_c1.len() {
+            if let Some(f) = lru.feed_filtered(&ch_c1[i], &sw_a[0]) {
+                got_c1 = Some(f);
+            }
+        }
+        if i < ch_c2.len() {
+            if let Some(f) = lru.feed_filtered(&ch_c2[i], &sw_a[0]) {
+                got_c2 = Some(f);
+            }
+        }
+    }
+    assert_eq!(got_c1.expect("Slot 0 must complete interleaved op_c1"), op_c1);
+    assert_eq!(got_c2.expect("Slot 1 must complete interleaved op_c2"), op_c2);
 }

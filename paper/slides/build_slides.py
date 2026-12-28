@@ -154,7 +154,7 @@ def slide_01(total: int) -> str:
       <p class="cover-sub">Thỏa thuận Khóa Nhóm Hậu Lượng Tử<br/>Chịu Tách/Nhập Đàn Không Cần GCS<br/>cho Bầy UAV trên ESP32 &amp; ESP32-C3</p>
       <div class="kpi-row">
         <div class="kpi"><div class="kpi-val">-90.2%</div><div class="kpi-lbl">RAM cây N=8 (6.81 KiB)</div></div>
-        <div class="kpi"><div class="kpi-val">18.0%</div><div class="kpi-lbl">SRAM tĩnh ESP32-C3</div></div>
+        <div class="kpi"><div class="kpi-val">18.1%</div><div class="kpi-lbl">SRAM tĩnh ESP32-C3</div></div>
         <div class="kpi"><div class="kpi-val">40.3 µs</div><div class="kpi-lbl">ChaCha20 (12.3k pkt/s)</div></div>
         <div class="kpi"><div class="kpi-val">2-Board</div><div class="kpi-lbl">Sóng ESP-NOW thật</div></div>
       </div>
@@ -599,8 +599,8 @@ def slide_06(total: int) -> str:
         # Node 1: Discovery Beacon
         box(24, 86, 240, 148, BLUE_L, BLUE, 2.2, 14),
         txt(144, 114, "① Khám phá (1 Hz)", 16, BLUE, 800),
-        txt(144, 140, "Phát BKB1 Beacon (96–144 B)", 13, NAVY, 700),
-        txt(144, 162, "Ký Ed25519 · Gọn 1 khung", 12.5, SLATE, 600),
+        txt(144, 140, "Phát BKB1 (100–148 B)", 13, NAVY, 700),
+        txt(144, 162, "Ed25519 + 4 B HMAC (wgid)", 12.2, SLATE, 600),
         txt(144, 184, "Mang: heads[], active_mask,", 12, SLATE, 600),
         txt(144, 204, "revoked_mask, lamport", 12, SLATE, 600),
 
@@ -635,7 +635,7 @@ def slide_06(total: int) -> str:
         # Node 4: BKQ1 Sync + Jittered Auto-Merge
         box(950, 86, 212, 148, TEAL_L, TEAL, 2.2, 14),
         txt(1056, 114, "④ Kéo Op & Merge", 16, TEAL, 800),
-        txt(1056, 140, "BKQ1 (24 B) kéo op thiếu", 12.5, NAVY, 700),
+        txt(1056, 140, "BKQ1 (28 B+HMAC) kéo op", 12.2, NAVY, 700),
         txt(1056, 162, "Phát hiện num_heads > 1", 12.5, SLATE, 600),
         txt(1056, 186, "Sponsor trễ 40–100 ms", 12.5, TEAL, 700),
         txt(1056, 208, "Phát 1 lệnh Auto-Merge!", 12.5, NAVY, 700),
@@ -721,9 +721,9 @@ def slide_07(total: int) -> str:
         box(638, 170, 500, 32, "#FFFFFF", TEAL, 1.2, 6),
         txt(888, 191, "802.11 Vendor Action Frame · FF:FF:FF:FF:FF:FF · 0 AP · 0 IP · MTU 250 B", 12, TEAL, 700),
 
-        # Bottom half: 250-B "SC" Chunker + 2x Jitter + 16-B BKN1 Selective NACK
+        # Bottom half: 250-B Authenticated "SC" Chunker + 2-slot LRU + 20-B BKN1 Selective NACK
         box(12, 234, 1156, 250, "#FFFFFF", NAVY, 1.8, 14),
-        txt(590, 264, "Truyền Gói Điều Khiển PQC (4.3–8.8 KB) qua Khung 250 B Không Xác Nhận", 16.5, NAVY, 800),
+        txt(590, 264, "Truyền Gói Điều Khiển PQC (4.3–8.9 KB) qua Cổng wire_gid/HMAC & Khung 250 B", 16.5, NAVY, 800),
 
         # Step A: Big BKO1
         box(32, 286, 176, 86, PURP_L, PURP, 1.8, 10),
@@ -733,23 +733,24 @@ def slide_07(total: int) -> str:
 
         '<line x1="210" y1="329" x2="252" y2="329" stroke="#0F172A" stroke-width="2.5" marker-end="url(#arr-navy)"/>',
 
-        # Step B: 8-B "SC" Chunks
+        # Step B: 12-B Authenticated "SC" Chunks
         box(258, 282, 344, 94, BG_SOFT, BLUE, 1.8, 10),
-        txt(430, 304, "Bộ cắt mảnh \"SC\" 8 B (≤ 64 mảnh = 15.5 KB)", 13, BLUE, 700),
-        # Mini chunk bar
-        box(274, 316, 44, 34, BLUE_L, BLUE, 1.4, 5), txt(296, 337, "\"SC\"", 11, BLUE, 700),
-        box(320, 316, 38, 34, BLUE_L, BLUE, 1.4, 5), txt(339, 337, "gid", 11, NAVY, 600),
-        box(360, 316, 56, 34, BLUE_L, BLUE, 1.4, 5), txt(388, 337, "idx/tot", 10.5, NAVY, 600),
-        box(418, 316, 40, 34, PURP_L, PURP, 1.4, 5), txt(438, 337, "tag", 11, PURP, 700),
-        box(460, 316, 128, 34, AMBER_L, AMBER, 1.4, 5), txt(524, 337, "Payload ≤ 242 B", 11.5, AMBER, 700),
-        txt(430, 368, "Phát lặp 2× có Jitter 15–30 ms → 100% ở mất gói 5%", 11.5, TEAL, 700),
+        txt(430, 304, "Cắt mảnh \"SC\" 12 B (≤ 64 mảnh = 15.2 KB)", 12.8, BLUE, 700),
+        # Mini chunk bar (6 fields across x=266..592)
+        box(266, 316, 36, 34, BLUE_L, BLUE, 1.4, 5), txt(284, 337, "\"SC\"", 10.5, BLUE, 700),
+        box(304, 316, 40, 34, PURP_L, PURP, 1.4, 5), txt(324, 337, "wgid", 10.5, PURP, 800),
+        box(346, 316, 48, 34, BLUE_L, BLUE, 1.4, 5), txt(370, 337, "idx/tot", 9.8, NAVY, 600),
+        box(396, 316, 34, 34, PURP_L, PURP, 1.4, 5), txt(413, 337, "tag", 10.5, PURP, 700),
+        box(432, 316, 56, 34, RED_L, RED, 1.6, 5), txt(460, 337, "HMAC 4B", 9.8, RED, 800),
+        box(490, 316, 102, 34, AMBER_L, AMBER, 1.4, 5), txt(541, 337, "Payload ≤238B", 10.5, AMBER, 700),
+        txt(430, 368, "2-slot LRU · Cổng HMAC 2^-48 · 2× Jitter", 11.2, TEAL, 700),
 
         '<line x1="604" y1="329" x2="646" y2="329" stroke="#DC2626" stroke-width="2.5" marker-end="url(#arr-red)"/>',
         txt(625, 317, "Rơi!", 11.5, RED, 800),
 
-        # Step C: BKN1 16-B Selective NACK!
+        # Step C: BKN1 20-B Authenticated Selective NACK!
         box(652, 282, 496, 94, RED_L, RED, 1.8, 10),
-        txt(900, 304, "Phục hồi chọn lọc BKN1 (16 B) sau 120 ms kẹt mảnh", 13.5, RED, 700),
+        txt(900, 304, "Phục hồi chọn lọc BKN1 (20 B + 4 B HMAC) sau 120 ms", 13.2, RED, 700),
         # Chunk receipt visual
         box(670, 316, 46, 32, GREEN_L, GREEN, 1.4, 5), txt(693, 337, "#0 ✓", 11, GREEN, 700),
         box(720, 316, 46, 32, GREEN_L, GREEN, 1.4, 5), txt(743, 337, "#1 ✓", 11, GREEN, 700),
@@ -758,7 +759,7 @@ def slide_07(total: int) -> str:
         box(870, 316, 46, 32, "#FEE2E2", RED, 1.8, 5), txt(893, 337, "#4 ✗", 11, RED, 800),
         txt(934, 337, "...", 14, MUTED, 700),
         box(954, 316, 178, 32, "#FFFFFF", RED, 1.5, 5), txt(1043, 337, "bitmap 64-bit: chỉ gửi #2,#4", 11, RED, 700),
-        txt(900, 368, "Giảm 85.7% tải sóng (chỉ gửi 5 mảnh thay vì kéo lại 35 mảnh!)", 12, NAVY, 700),
+        txt(900, 368, "Giảm 85.7% tải sóng (5/35 mảnh) · Chặn khuếch đại đàn lạ!", 11.8, NAVY, 700),
 
         # Bottom summary note: Wi-Fi Radio TRNG & ESP32-C3 TX Power
         box(32, 396, 1116, 72, TEAL_L, TEAL, 1.5, 10),
@@ -768,7 +769,7 @@ def slide_07(total: int) -> str:
     return slide_shell(
         7, total, "03 · GIAO TIẾP WI-FI & ESP-NOW", BLUE,
         "Cách các UAV giao tiếp qua sóng Wi-Fi 2.4 GHz & ESP-NOW",
-        "Từ khung 802.11 broadcast không cần AP đến phân mảnh 250 B và phục hồi chọn lọc BKN1 16 B",
+        "Khung 802.11 broadcast không cần AP, phân mảnh 12-B \"SC\" có cổng wire_gid/HMAC, 2-slot LRU & BKN1 20 B",
         f'<div class="svg-stage">{svg}</div>'
     )
 
@@ -786,9 +787,9 @@ def slide_08(total: int) -> str:
         box(88, 60, 52, 62, "#F1F5F9", BORDER, 1.5, 6), txt(114, 86, "LEN", 12, SLATE, 700), txt(114, 108, "1 B", 11, MUTED, 600),
         box(144, 60, 96, 62, BLUE_L, BLUE, 1.8, 6), txt(192, 86, "INC..COMP*", 12, BLUE, 700), txt(192, 108, "5 B", 11, SLATE, 600),
         box(244, 60, 92, 62, "#F1F5F9", BORDER, 1.5, 6), txt(290, 86, "0x00FE00", 11.5, SLATE, 700), txt(290, 108, "Outer 3 B", 10.5, MUTED, 600),
-        # H_BK 16 B highlighted in TEAL
-        box(340, 60, 54, 62, TEAL_L, TEAL, 2, 6), txt(367, 86, "gid*", 12, TEAL, 700), txt(367, 108, "2 B", 11, SLATE, 600),
-        box(398, 60, 114, 62, PURP_L, PURP, 2.2, 6), txt(455, 84, "key_id*", 13, PURP, 800), txt(455, 106, "OpId[0..4] 4 B", 10.5, PURP, 700),
+        # H_BK 16 B highlighted in TEAL (obf_gid obfuscates static group_id per OpId at +0 B)
+        box(340, 60, 62, 62, TEAL_L, TEAL, 2, 6), txt(371, 86, "obf_gid*", 10.8, TEAL, 800), txt(371, 108, "2 B (ẩn)", 9.8, SLATE, 600),
+        box(406, 60, 106, 62, PURP_L, PURP, 2.2, 6), txt(459, 84, "key_id*", 12.5, PURP, 800), txt(459, 106, "OpId[0..4] 4 B", 10.2, PURP, 700),
         box(516, 60, 50, 62, TEAL_L, TEAL, 2, 6), txt(541, 86, "f|c*", 12, TEAL, 700), txt(541, 108, "1 B", 11, SLATE, 600),
         box(570, 60, 54, 62, TEAL_L, TEAL, 2, 6), txt(597, 86, "leaf*", 12, TEAL, 700), txt(597, 108, "1 B", 11, SLATE, 600),
         box(628, 60, 92, 62, TEAL_L, TEAL, 2, 6), txt(674, 86, "Counter C*", 12, TEAL, 700), txt(674, 108, "8 B BE", 11, SLATE, 600),
@@ -812,7 +813,7 @@ def slide_08(total: int) -> str:
         box(170, 282, 120, 80, AMBER_L, AMBER, 1.8, 10), txt(230, 308, "Slot 1", 13, AMBER, 700), txt(230, 330, "key_id: 9C04", 11.5, NAVY, 600), txt(230, 350, "(Nhánh B)", 11, AMBER, 600),
         box(304, 282, 120, 80, TEAL_L, TEAL, 2.2, 10), txt(364, 308, "Slot 2 ★", 13, TEAL, 800), txt(364, 330, "key_id: 7E8B", 11.5, NAVY, 700), txt(364, 350, "(Đang TX)", 11, TEAL, 700),
         box(438, 282, 120, 80, BG_SOFT, BORDER, 1.5, 10), txt(498, 308, "Slot 3", 13, MUTED, 700), txt(498, 330, "key_id: 003D", 11.5, MUTED, 600), txt(498, 350, "(Gốc cũ)", 11, MUTED, 600),
-        txt(297, 398, "Không dùng số epoch tuần tự → tách đàn không bao giờ đụng khóa!", 13.5, NAVY, 700),
+        txt(297, 398, "Ẩn group_id tĩnh theo từng OpId (obf_gid, +0 B) · Không đụng epoch!", 12.8, NAVY, 700),
         txt(297, 424, "Gói bay chậm trong lúc đang Merge vẫn giải mã 0-RTT tức thì", 13, SLATE, 600),
         txt(297, 452, "Xóa trắng khóa cũ bằng zeroize (0-op PCS) ngay khi có lệnh Ban!", 13, RED, 700),
 
@@ -869,7 +870,7 @@ def slide_09(total: int) -> str:
         txt(292, 338, "Dùng cho: Cập nhật khóa · Tách đàn · Nhập đàn bình thường", 13, NAVY, 700),
         box(58, 354, 468, 42, "#FFFFFF", TEAL, 1.5, 8),
         txt(292, 380, "reunion_auth_key = HKDF(root_secret_PQ) → HMAC 32 B", 13, TEAL, 700),
-        txt(292, 422, "Split N=8: 4,308 B (18 ch)  |  Merge N=8: 5,130 B (22 ch)", 13, NAVY, 700),
+        txt(292, 422, "Split N=8: 4,308 B (19 ch)  |  Merge N=8: 5,130 B (22 ch)", 13, NAVY, 700),
         txt(292, 448, "✓ +0 mảnh ESP-NOW · Cắt root mlkem_ek (-800 B) + share X25519", 12, TEAL, 700),
 
         # Center escalation arrow
@@ -885,7 +886,7 @@ def slide_09(total: int) -> str:
         txt(887, 338, "Bắt buộc cho: Leave/Ban · Dynamic Join · Post-Change Merge", 13, NAVY, 700),
         box(652, 354, 470, 42, "#FFFFFF", RED, 1.5, 8),
         txt(887, 380, "Chống hạ cấp theo cấu trúc DAG (parents>1 || conflicted)", 12.5, RED, 700),
-        txt(887, 422, "Leave N=8: 8,308 B (35 ch)  |  Join N=8: 8,873 B (37 ch)", 13, NAVY, 700),
+        txt(887, 422, "Leave N=8: 8,308 B (35 ch)  |  Join N=8: 8,873 B (38 ch)", 13, NAVY, 700),
         txt(887, 448, "✓ Phải phá ĐỒNG THỜI cả Ed25519 lẫn ML-DSA-44 mới giả được!", 12, RED, 700),
     ]))
     return slide_shell(
@@ -1000,7 +1001,7 @@ def slide_10(total: int) -> str:
     right_col = "".join([
         box(744, 10, 424, 242, "#FFFFFF", PURP, 2, 14),
         box(744, 10, 424, 38, PURP, PURP, 1, 12),
-        txt(956, 35, "Gói BKO1(JOIN): 8,873 B (37 ch)", 14.5, "#FFFFFF", 800),
+        txt(956, 35, "Gói BKO1(JOIN): 8,873 B (38 ch)", 14.5, "#FFFFFF", 800),
         box(764, 60, 384, 30, BG_SOFT, BORDER, 1.3, 6), txt(956, 80, "join_leaf (1 B) — chỉ số khe trống (L4)", 12, NAVY, 700),
         box(764, 96, 384, 30, BLUE_L, BLUE, 1.3, 6), txt(956, 116, "ed25519_pk (32 B) + x25519_pk (32 B)", 12, BLUE, 700),
         box(764, 132, 384, 30, TEAL_L, TEAL, 1.3, 6), txt(956, 152, "mlkem_ek (800 B — FIPS 203 ML-KEM-512)", 12, TEAL, 700),
@@ -1142,7 +1143,7 @@ def slide_11(total: int) -> str:
         txt(956, 77, "1. Xác minh đủ Ed25519 + ML-DSA-44", 12, RED, 800),
         txt(956, 94, "Ngăn kẻ thù lượng tử giả lệnh Ban đồng đội trung thực", 11, NAVY, 600),
         box(762, 110, 388, 46, "#FFFFFF", TEAL, 1.3, 8),
-        txt(956, 129, "2. 0-op PCS & Xóa reunion_auth_key cũ", 12, TEAL, 800),
+        txt(956, 129, "2. 0-op PCS & Xoay wire_gid / reunion_key", 11.8, TEAL, 800),
         txt(956, 147, "Cắt sạch khóa cũ · #7 self-ban xóa trắng khóa (zeroize)", 11, NAVY, 600),
         box(762, 164, 388, 46, "#FFFFFF", PURP, 1.3, 8),
         txt(956, 183, "3. CRDT OR-set (revoked_mask |= 1<<7)", 12, PURP, 800),
@@ -1159,7 +1160,7 @@ def slide_11(total: int) -> str:
         box(962, 280, 190, 90, "#FFFFFF", RED, 1.6, 9),
         txt(1057, 302, "Đòn 2: Spam BKB1", 12, RED, 800),
         txt(1057, 322, "Phát head giả câu kéo", 11, SLATE, 600),
-        box(972, 334, 170, 28, GREEN_L, GREEN, 1.2, 6), txt(1057, 353, "CHẶN: Lọc Beacon bị ban", 10.5, GREEN, 800),
+        box(972, 334, 170, 28, GREEN_L, GREEN, 1.2, 6), txt(1057, 353, "CHẶN: Cổng HMAC + Lọc Ban", 10.2, GREEN, 800),
 
         box(760, 382, 190, 90, "#FFFFFF", RED, 1.6, 9),
         txt(855, 404, "Đòn 3: Xóa cờ né Tier-2", 12, RED, 800),
@@ -1295,7 +1296,7 @@ def slide_13(total: int) -> str:
         txt(207, 34, "Board #0 · ESP32-D0WD-V3 (Leaf #0)", 14.5, "#FFFFFF", 800),
         drone_icon(62, 98, BLUE, "#0"),
         txt(110, 72, "Xtensa LX6 · 2 nhân @ 240 MHz", 13, NAVY, 800, "start"),
-        txt(110, 94, "SRAM tĩnh: 64.9 KB (19.8%) · Flash: 65.4%", 12, BLUE, 700, "start"),
+        txt(110, 94, "SRAM tĩnh: 65.2 KB (19.9%) · Flash: 65.7%", 12, BLUE, 700, "start"),
         txt(110, 115, "FreeHeap: 232.3 KiB (Min 122.5 KiB khi ký)", 11.8, NAVY, 600, "start"),
         txt(110, 136, "ChaCha20: 40.3 µs (12,318 pkt/s)", 12, TEAL, 800, "start"),
 
@@ -1314,7 +1315,7 @@ def slide_13(total: int) -> str:
         txt(973, 34, "Board #1 · ESP32-C3 SuperMini (Leaf #1)", 14.5, "#FFFFFF", 800),
         drone_icon(828, 98, PURP, "#1"),
         txt(876, 72, "RISC-V · 1 nhân @ 160 MHz (giá ~$2)", 13, NAVY, 800, "start"),
-        txt(876, 94, "SRAM tĩnh: 59.0 KB (18.0%) · Flash: 64.1%", 12, PURP, 700, "start"),
+        txt(876, 94, "SRAM tĩnh: 59.2 KB (18.1%) · Flash: 64.4%", 12, PURP, 700, "start"),
         txt(876, 115, "FreeHeap: 207.0 KiB (Min 137.3 KiB khi ký)", 11.8, NAVY, 600, "start"),
         txt(876, 136, "ChaCha20: 53.5 µs (9,245 pkt/s)", 12, TEAL, 800, "start"),
     ])
@@ -1486,10 +1487,10 @@ def slide_14(total: int) -> str:
         return s
 
     bottom_strip = "".join([
-        box(24, 404, 272, 74, TEAL_L, TEAL, 1.8, 10), txt(160, 434, "18.0%–19.8% RAM", 18, TEAL, 800), txt(160, 460, "59.0–64.9 KB tĩnh (ESP32-C3 / ESP32)", 11.5, NAVY, 600),
-        box(314, 404, 272, 74, BLUE_L, BLUE, 1.8, 10), txt(450, 434, "64.1%–65.6% Flash", 18, BLUE, 800), txt(450, 460, "841–860 KB (đủ 3 chế độ + DROM)", 11.5, NAVY, 600),
+        box(24, 404, 272, 74, TEAL_L, TEAL, 1.8, 10), txt(160, 434, "18.1%–19.9% RAM", 18, TEAL, 800), txt(160, 460, "59.2–65.2 KB tĩnh (ESP32-C3 / ESP32)", 11.5, NAVY, 600),
+        box(314, 404, 272, 74, BLUE_L, BLUE, 1.8, 10), txt(450, 434, "64.4%–65.9% Flash", 18, BLUE, 800), txt(450, 460, "844–863 KB (đủ 3 chế độ + DROM)", 11.5, NAVY, 600),
         box(604, 404, 272, 74, PURP_L, PURP, 1.8, 10), txt(740, 434, "217–232 KiB Heap", 18, PURP, 800), txt(740, 460, "HIL sạch N=4..16 (ESP32-C3: 207 KiB)", 11.5, NAVY, 600),
-        box(894, 404, 262, 74, GREEN_L, GREEN, 1.8, 10), txt(1025, 434, "58 + 7 + 5 RF PASS", 18, GREEN, 800), txt(1025, 460, "Rust + C++17 + 2-Board ESP-NOW", 11.5, NAVY, 600),
+        box(894, 404, 262, 74, GREEN_L, GREEN, 1.8, 10), txt(1025, 434, "59 + 7 + 5 RF PASS", 18, GREEN, 800), txt(1025, 460, "Rust + C++17 + 2-Board ESP-NOW", 11.5, NAVY, 600),
     ])
 
     svg = svg_wrap(1180, 492, panel_a() + panel_b() + panel_c() + bottom_strip)
@@ -1517,9 +1518,9 @@ def slide_15(total: int) -> str:
             ("→ Theo dõi khóa theo DAG frontier", "hoặc dùng ML-DSA qua ESP-NOW v2"),
         ),
         (
-            PURP, PURP_L, "3. DoS BKN1 & Ghép mảnh 1 khe",
-            ("BKN1 chưa xác thực dễ bị khuếch đại;", "1 mảnh giả có thể reset bộ ghép SC"),
-            ("→ Gắn MAC rút gọn, giới hạn tốc độ", "và nâng cấp bộ ghép nhiều khe LRU"),
+            PURP, PURP_L, "3. Replay cùng kỳ & Nhiễu PHY",
+            ("wire_gid+HMAC+LRU đã chặn giả mạo;", "còn replay cùng kỳ & nhiễu sóng PHY"),
+            ("→ Thêm nonce/rate-limit cho BKN1/BKQ1", "và nâng cấp ESP-NOW v2 (1,470 B)/FHSS"),
         ),
         (
             BLUE, BLUE_L, "4. Đỉnh Heap ~75 KB & Ký chặn",

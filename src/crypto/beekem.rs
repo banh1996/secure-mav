@@ -61,9 +61,16 @@ pub const MAGIC_BK_SYNC_REQ: &[u8; 4] = b"BKQ1";
 pub const MAGIC_BK_NACK: &[u8; 4] = b"BKN1";
 pub const MAGIC_CHUNK: &[u8; 2] = b"SC";
 
-pub const CHUNK_HEADER_LEN: usize = 8; // "SC"(2) + gid(2) + idx(1) + total(1) + last_len(1) + frame_tag(1)
-pub const CHUNK_MAX_PAYLOAD: usize = 242; // 8 + 242 = 250 B (ESP-NOW v1 MTU)
+pub const FILTER_TAG_LEN: usize = 4; // 32-bit fast-reject HMAC-SHA256 admission tag
+pub const CHUNK_HEADER_LEN: usize = 12; // "SC"(2) + wire_gid(2) + idx(1) + total(1) + last_len(1) + frame_tag(1) + filter_tag(4)
+pub const CHUNK_MAX_PAYLOAD: usize = 238; // 12 + 238 = 250 B (ESP-NOW v1 MTU)
 pub const MAX_CHUNKS: usize = 64;
+pub const REASM_SLOTS: usize = 2; // 2-slot LRU multi-frame reassembler
+
+pub const FILTER_DOMAIN_SC: &[u8; 13] = b"BEEKEM-F-SC01";
+pub const FILTER_DOMAIN_BKB1: &[u8; 13] = b"BEEKEM-F-BKB1";
+pub const FILTER_DOMAIN_BKQ1: &[u8; 13] = b"BEEKEM-F-BKQ1";
+pub const FILTER_DOMAIN_BKN1: &[u8; 13] = b"BEEKEM-F-BKN1";
 
 pub const OP_FLAG_PARTITION_SPLIT: u8 = 0x01;
 pub const OP_FLAG_MERGE: u8 = 0x02;
@@ -83,8 +90,8 @@ pub const JOIN_PAYLOAD_CLASSICAL_LEN: usize = 1 + 32 + 32; // 65 B
 pub const JOIN_PAYLOAD_PQ_HYBRID_LEN: usize = 1 + 32 + 32 + ml_kem::EK_BYTES; // 865 B
 pub const JOIN_PAYLOAD_PQ_DUAL_TIER_LEN: usize = 1 + 32 + 32 + ml_kem::EK_BYTES + ml_dsa::PK_BYTES; // 2,177 B
 pub const PQ_HMAC_LEN: usize = 32;
-pub const SYNC_REQ_LEN: usize = 24;
-pub const NACK_LEN: usize = 16; // "BKN1"(4) + gid(2) + frame_tag(1) + total_chunks(1) + missing_mask(8)
+pub const SYNC_REQ_LEN: usize = 28; // "BKQ1"(4) + wire_gid(2) + leaf(1) + rsv(1) + op_id(16) + filter_tag(4)
+pub const NACK_LEN: usize = 20; // "BKN1"(4) + wire_gid(2) + frame_tag(1) + total_chunks(1) + missing_mask(8) + filter_tag(4)
 
 pub type OpId = [u8; OP_ID_LEN];
 pub type KeyId = [u8; KEY_ID_LEN];
@@ -342,6 +349,82 @@ pub fn derive_reunion_key_from_root(
     hkdf_expand_32(&prk, &info)
 }
 
+/// Derive 256-bit `swarm_filter_key` from a converged `root_secret` (Genesis `init_secret`
+/// or any converged `BKO1` op). Powers the rolling obfuscated `wire_gid` and 32-bit fast-reject
+/// `HMAC-SHA256` L2 admission gate on `"SC"`, `BKB1`, `BKQ1`, and `BKN1` frames.
+pub fn derive_filter_key_from_root(
+    group_id: u16,
+    op_id: &OpId,
+    root_secret: &[u8; 32],
+) -> [u8; 32] {
+    let prk = hkdf_extract(b"BEEKEM-FLT-SALT", root_secret);
+    let mut info = [0u8; 32];
+    info[0..14].copy_from_slice(b"BEEKEM-FLTK-V1");
+    info[14..16].copy_from_slice(&group_id.to_be_bytes());
+    info[16..32].copy_from_slice(op_id);
+    hkdf_expand_32(&prk, &info)
+}
+
+/// Derive pseudorandom 16-bit rolling `wire_gid` from `swarm_filter_key` so plaintext `group_id`
+/// never appears on L2 control frames (`"SC"`, `BKB1`, `BKQ1`, `BKN1`).
+pub fn derive_wire_gid(filter_key: &[u8; 32], group_id: u16) -> u16 {
+    let mut info = [0u8; 16];
+    info[0..14].copy_from_slice(b"BEEKEM-WGID-V1");
+    info[14..16].copy_from_slice(&group_id.to_be_bytes());
+    let out = hkdf_expand_32(filter_key, &info);
+    u16::from_be_bytes([out[0], out[1]])
+}
+
+/// Compute 32-bit fast-reject `HMAC-SHA256` L2 admission tag (`~25 us` on ESP32).
+pub fn compute_filter_tag(
+    filter_key: &[u8; 32],
+    domain: &[u8; 13],
+    part1: &[u8],
+    part2: &[u8],
+) -> [u8; FILTER_TAG_LEN] {
+    let mut mac = <HmacSha256 as Mac>::new_from_slice(filter_key).expect("32-byte HMAC key");
+    mac.update(domain);
+    mac.update(part1);
+    if !part2.is_empty() {
+        mac.update(part2);
+    }
+    let res = mac.finalize().into_bytes();
+    [res[0], res[1], res[2], res[3]]
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SwarmFilterSlot {
+    pub valid: bool,
+    pub wire_gid: u16,
+    pub key: [u8; 32],
+}
+
+impl SwarmFilterSlot {
+    pub const fn empty() -> Self {
+        Self {
+            valid: false,
+            wire_gid: 0,
+            key: [0u8; 32],
+        }
+    }
+
+    pub fn from_root(group_id: u16, op_id: &OpId, root_secret: &[u8; 32]) -> Self {
+        let key = derive_filter_key_from_root(group_id, op_id, root_secret);
+        let wire_gid = derive_wire_gid(&key, group_id);
+        Self {
+            valid: true,
+            wire_gid,
+            key,
+        }
+    }
+
+    pub fn wipe(&mut self) {
+        self.valid = false;
+        self.wire_gid = 0;
+        self.key.zeroize();
+    }
+}
+
 /// Compute Tier-1 32-byte post-quantum authenticator `HMAC-SHA256(reunion_auth_key_PQ, body)`.
 pub fn compute_pq_hmac(reunion_key: &[u8; 32], op_body: &[u8]) -> [u8; PQ_HMAC_LEN] {
     let mut mac = <HmacSha256 as Mac>::new_from_slice(reunion_key).expect("32-byte HMAC key");
@@ -564,12 +647,13 @@ pub fn unseal_x25519_secret(
     Ok(secret)
 }
 
-/// Derive `(data_key[32], key_salt[3])` from a BeeKEM op's `root_secret` and `op_id`.
+/// Derive `(data_key[32], key_salt[3], obf_gid)` from a BeeKEM op's `root_secret` and `op_id`.
+/// `obf_gid` XOR-masks `group_id` per causal op so `Group SMEP-BK` headers never expose static `group_id`.
 pub fn derive_root_traffic_key(
     group_id: u16,
     op_id: &OpId,
     root_secret: &[u8; 32],
-) -> ([u8; 32], [u8; 3]) {
+) -> ([u8; 32], [u8; 3], u16) {
     let mut ctx = [0u8; 30];
     ctx[0..12].copy_from_slice(b"BEEKEM-DATA1");
     ctx[12..14].copy_from_slice(&group_id.to_be_bytes());
@@ -583,7 +667,13 @@ pub fn derive_root_traffic_key(
     let salt_full = hkdf_expand_32(&prk, &salt_info);
     let mut salt = [0u8; 3];
     salt.copy_from_slice(&salt_full[0..3]);
-    (data_key, salt)
+    let mut gidm_info = [0u8; 30];
+    gidm_info[0..12].copy_from_slice(b"BEEKEM-GIDM1");
+    gidm_info[12..14].copy_from_slice(&group_id.to_be_bytes());
+    gidm_info[14..30].copy_from_slice(op_id);
+    let gidm_full = hkdf_expand_32(&prk, &gidm_info);
+    let obf_gid = group_id ^ u16::from_be_bytes([gidm_full[0], gidm_full[1]]);
+    (data_key, salt, obf_gid)
 }
 
 #[inline]
@@ -704,6 +794,7 @@ pub struct CausalKeySlot {
     pub lamport: u32,
     pub data_key: [u8; 32],
     pub key_salt: [u8; 3],
+    pub obf_gid: u16,
     pub sender_replay: [AntiReplayFilter; MAX_LEAVES],
 }
 
@@ -716,6 +807,7 @@ impl CausalKeySlot {
             lamport: 0,
             data_key: [0u8; 32],
             key_salt: [0u8; 3],
+            obf_gid: 0,
             sender_replay: core::array::from_fn(|_| AntiReplayFilter::new()),
         }
     }
@@ -727,6 +819,7 @@ impl CausalKeySlot {
         self.lamport = 0;
         self.data_key.zeroize();
         self.key_salt.zeroize();
+        self.obf_gid = 0;
         for f in &mut self.sender_replay {
             f.reset();
         }
@@ -890,6 +983,14 @@ pub struct BeeKemMember {
     pub has_reunion_key: bool,
     /// True after a partition-time `Join` or `Revoke` until the next converged Tier-2 Post-Change Merge.
     pub reunion_dirty: bool,
+    /// Dual-slot rolling L2 admission filter (`wire_gid` + 32-bit `HMAC-SHA256` gate).
+    cur_filter: SwarmFilterSlot,
+    prev_filter: SwarmFilterSlot,
+    last_op_tx_filter: SwarmFilterSlot,
+    /// True once this member is synchronized with the swarm's rolling `cur_filter`.
+    pub has_synced_filter: bool,
+    /// True after a partitioned `Join`/`Revoke` until the next converged Merge rotates `cur_filter`.
+    pub filter_dirty: bool,
     /// Seed-only direct-path secrets per level `[0..depth-1]` (expanded transiently on decaps; 0 B idle dk).
     /// Primary entry + small transient conflict cache zeroized once conflicts resolve.
     level_secrets: [Vec<DirectPathSecretEntry>; MAX_DEPTH],
@@ -1119,14 +1220,16 @@ impl BeeKemMember {
         let mut key_ring: [CausalKeySlot; MAX_ACTIVE_KEYS] =
             core::array::from_fn(|_| CausalKeySlot::empty());
         let mut reunion_auth_key = [0u8; 32];
+        let cur_filter = SwarmFilterSlot::from_root(group_id, &gen_id, &root_secret);
         if !is_joining_outside {
-            let (data_key, salt) = derive_root_traffic_key(group_id, &gen_id, &root_secret);
+            let (data_key, salt, obf_gid) = derive_root_traffic_key(group_id, &gen_id, &root_secret);
             key_ring[0].valid = true;
             key_ring[0].op_id = gen_id;
             key_ring[0].key_id = key_id_from_op(&gen_id);
             key_ring[0].lamport = 0;
             key_ring[0].data_key = data_key;
             key_ring[0].key_salt = salt;
+            key_ring[0].obf_gid = obf_gid;
             reunion_auth_key = derive_reunion_key_from_root(group_id, &gen_id, &root_secret);
         }
         root_secret.zeroize();
@@ -1160,6 +1263,11 @@ impl BeeKemMember {
             reunion_auth_key,
             has_reunion_key: !is_joining_outside,
             reunion_dirty: false,
+            cur_filter,
+            prev_filter: SwarmFilterSlot::empty(),
+            last_op_tx_filter: cur_filter,
+            has_synced_filter: !is_joining_outside,
+            filter_dirty: false,
             level_secrets,
             key_ring,
             active_tx_op_id: gen_id,
@@ -1170,6 +1278,60 @@ impl BeeKemMember {
 
     pub fn active_tx_key_id(&self) -> KeyId {
         key_id_from_op(&self.active_tx_op_id)
+    }
+
+    pub fn current_wire_gid(&self) -> u16 {
+        self.cur_filter.wire_gid
+    }
+
+    pub fn current_filter(&self) -> SwarmFilterSlot {
+        self.cur_filter
+    }
+
+    pub fn prev_filter(&self) -> SwarmFilterSlot {
+        self.prev_filter
+    }
+
+    pub fn last_op_tx_filter(&self) -> SwarmFilterSlot {
+        self.last_op_tx_filter
+    }
+
+    fn rotate_filter_from_root(&mut self, op_id: &OpId, root_secret: &[u8; 32]) {
+        self.prev_filter = self.cur_filter;
+        self.cur_filter = SwarmFilterSlot::from_root(self.group_id, op_id, root_secret);
+        self.has_synced_filter = true;
+    }
+
+    /// Fast-reject L2 admission check (`~25 us` on ESP32): verifies `wire_gid` and 32-bit
+    /// `HMAC-SHA256` against the 2-slot `(cur_filter, prev_filter)` ring.
+    pub fn match_filter_tag(
+        &self,
+        wire_gid: u16,
+        domain: &[u8; 13],
+        part1: &[u8],
+        part2: &[u8],
+        tag: &[u8; FILTER_TAG_LEN],
+    ) -> Option<SwarmFilterSlot> {
+        for slot in [self.cur_filter, self.prev_filter] {
+            if slot.valid && slot.wire_gid == wire_gid {
+                let exp = compute_filter_tag(&slot.key, domain, part1, part2);
+                if bool::from(exp.ct_eq(tag)) {
+                    return Some(slot);
+                }
+            }
+        }
+        None
+    }
+
+    /// Packetize the most recently authored `BKO1` using `last_op_tx_filter` (the filter key
+    /// active BEFORE a converged op rotated `cur_filter`, matching what receivers currently hold!).
+    pub fn packetize_op(&self, frame: &[u8]) -> Vec<Vec<u8>> {
+        packetize_beekem_filtered(frame, &self.last_op_tx_filter)
+    }
+
+    /// Packetize a frame using the current `cur_filter` slot (e.g., for serving cached ops).
+    pub fn packetize_current(&self, frame: &[u8]) -> Vec<Vec<u8>> {
+        packetize_beekem_filtered(frame, &self.cur_filter)
     }
 
     pub fn is_revoked(&self, leaf: usize) -> bool {
@@ -1332,6 +1494,7 @@ impl BeeKemMember {
         lamport: u32,
         data_key: [u8; 32],
         salt: [u8; 3],
+        obf_gid: u16,
         wipe_others: bool,
     ) {
         if wipe_others {
@@ -1365,6 +1528,7 @@ impl BeeKemMember {
         self.key_ring[chosen].lamport = lamport;
         self.key_ring[chosen].data_key = data_key;
         self.key_ring[chosen].key_salt = salt;
+        self.key_ring[chosen].obf_gid = obf_gid;
 
         self.active_tx_op_id = op_id;
         self.tx_counter = 0;
@@ -1726,8 +1890,23 @@ impl BeeKemMember {
             self.store_level_secret(i + 1, dpath[i], op_id, internal_seeds[i], anc_mask, strict_prune);
         }
 
-        let (data_key, salt) = derive_root_traffic_key(self.group_id, &op_id, &root_secret);
-        self.install_traffic_key(op_id, new_lamport, data_key, salt, strict_prune);
+        let (data_key, salt, obf_gid) = derive_root_traffic_key(self.group_id, &op_id, &root_secret);
+        self.install_traffic_key(op_id, new_lamport, data_key, salt, obf_gid, strict_prune);
+
+        // Save pre-rotation filter key so broadcasting this op uses the exact key receivers hold!
+        // Rotate L2 filter key & wire_gid on converged membership transitions (Join/Revoke/Post-Change Merge)
+        // so lagging peers that drop routine updates never desync from BKB1/BKQ1 discovery!
+        self.last_op_tx_filter = self.cur_filter;
+        let mem_changed = add_revoked_mask != 0 || is_join;
+        if mem_changed && (effective_absent != 0 || self.root_is_conflicted()) {
+            self.filter_dirty = true;
+        } else if effective_absent == 0
+            && !self.root_is_conflicted()
+            && (mem_changed || (is_merge && self.filter_dirty) || !self.has_synced_filter)
+        {
+            self.rotate_filter_from_root(&op_id, &root_secret);
+            self.filter_dirty = false;
+        }
 
         // Update Dual-Tier reunion key state:
         // - If a membership change happened while partitioned (`effective_absent != 0`), mark dirty
@@ -2179,8 +2358,21 @@ impl BeeKemMember {
             for (my_lvl, nidx, seed) in new_ancestor_secrets {
                 self.store_level_secret(my_lvl, nidx, op.op_id, seed, anc_mask, strict_prune);
             }
-            let (data_key, salt) =
+            let (data_key, salt, obf_gid) =
                 derive_root_traffic_key(self.group_id, &op.op_id, &derived_root_secret);
+            // Rotate rolling L2 filter key & wire_gid on converged membership changes / post-change merges!
+            let is_merge_op = op.parents.len() > 1 || (op.op_flags & OP_FLAG_MERGE) != 0;
+            if membership_changed && (active_absent != 0 || self.root_is_conflicted()) {
+                self.filter_dirty = true;
+            } else if active_absent == 0
+                && !self.root_is_conflicted()
+                && (membership_changed
+                    || (is_merge_op && self.filter_dirty)
+                    || !self.has_synced_filter)
+            {
+                self.rotate_filter_from_root(&op.op_id, &derived_root_secret);
+                self.filter_dirty = false;
+            }
             // Synchronize Dual-Tier `reunion_auth_key` on converged Tier-2 ML-DSA-44 ops!
             if self.mode.is_dual_tier() {
                 if newly_revoked && (active_absent != 0 || self.root_is_conflicted()) {
@@ -2205,14 +2397,17 @@ impl BeeKemMember {
             }
             derived_root_secret.zeroize();
             // Wipe prior traffic keys immediately on permanent revocation or partition isolation!
-            self.install_traffic_key(op.op_id, op.lamport, data_key, salt, strict_prune);
-        } else if self.mode.is_dual_tier() && membership_changed {
-            // Foreign partition performed a Join or Revoke while split -> next merge MUST use Tier-2 ML-DSA-44!
-            if effective_revoked != prev_revoked {
-                self.has_reunion_key = false;
-                self.reunion_auth_key.zeroize();
+            self.install_traffic_key(op.op_id, op.lamport, data_key, salt, obf_gid, strict_prune);
+        } else if membership_changed {
+            self.filter_dirty = true;
+            if self.mode.is_dual_tier() {
+                // Foreign partition performed a Join or Revoke while split -> next merge MUST use Tier-2 ML-DSA-44!
+                if effective_revoked != prev_revoked {
+                    self.has_reunion_key = false;
+                    self.reunion_auth_key.zeroize();
+                }
+                self.reunion_dirty = true;
             }
-            self.reunion_dirty = true;
         }
 
         Ok(ApplyOpOutcome::Applied {
@@ -2262,14 +2457,15 @@ impl BeeKemMember {
             .map(|e| e.raw_op.as_slice())
     }
 
-    /// Build a signed single-frame `BKB1` Swarm Beacon (`<= 144 B`, fits 1 ESP-NOW broadcast!).
+    /// Build a signed single-frame `BKB1` Swarm Beacon (`100..148 B`, fits 1 ESP-NOW broadcast!).
+    /// Carries rolling `wire_gid` and a 4-byte fast-reject `HMAC-SHA256` tag checked before `Ed25519::verify`.
     pub fn create_beacon(&self, active_mask: u16) -> Vec<u8> {
         let mut heads = self.heads.clone();
         heads.sort();
         heads.truncate(MAX_PARENTS);
-        let mut buf = Vec::with_capacity(16 + heads.len() * OP_ID_LEN + 64);
+        let mut buf = Vec::with_capacity(16 + heads.len() * OP_ID_LEN + 64 + FILTER_TAG_LEN);
         buf.extend_from_slice(MAGIC_BK_BEACON);
-        buf.extend_from_slice(&self.group_id.to_be_bytes());
+        buf.extend_from_slice(&self.cur_filter.wire_gid.to_be_bytes());
         buf.push(self.leaf_idx as u8);
         buf.push(heads.len() as u8);
         buf.extend_from_slice(&self.lamport.to_be_bytes());
@@ -2283,29 +2479,43 @@ impl BeeKemMember {
         sh.update(&buf);
         let sig = self.ed25519_sk.sign(&sh.finalize()).to_bytes();
         buf.extend_from_slice(&sig);
+        let ftag = compute_filter_tag(&self.cur_filter.key, FILTER_DOMAIN_BKB1, &buf, &[]);
+        buf.extend_from_slice(&ftag);
         buf
     }
 
-    /// Verify a peer's `BKB1` Beacon and return any head `OpId`s that we do not yet have!
+    /// Verify a peer's `BKB1` Beacon (fast-rejecting via rolling `wire_gid` + 32-bit HMAC before
+    /// spending ~96 ms on `Ed25519::verify`!) and return any head `OpId`s that we do not yet have.
     pub fn process_beacon(&self, wire: &[u8]) -> Result<(BeeKemBeacon, Vec<OpId>), CryptoError> {
-        if wire.len() < 16 + 64 || &wire[0..4] != MAGIC_BK_BEACON {
+        if wire.len() < 16 + 64 + FILTER_TAG_LEN || &wire[0..4] != MAGIC_BK_BEACON {
             return Err(CryptoError::HandshakeFailed("Malformed BKB1 beacon".into()));
         }
-        let gid = u16::from_be_bytes([wire[4], wire[5]]);
+        let wgid = u16::from_be_bytes([wire[4], wire[5]]);
         let sender = wire[6];
         let n_heads = wire[7] as usize;
-        if gid != self.group_id
-            || (sender as usize) >= self.num_leaves
+        if (sender as usize) >= self.num_leaves
             || self.is_revoked(sender as usize)
             || n_heads == 0
             || n_heads > MAX_PARENTS
-            || wire.len() != 16 + n_heads * OP_ID_LEN + 64
+            || wire.len() != 16 + n_heads * OP_ID_LEN + 64 + FILTER_TAG_LEN
         {
             return Err(CryptoError::HandshakeFailed("Invalid/revoked BKB1 beacon".into()));
         }
-        let body = &wire[..wire.len() - 64];
+        let signed_len = wire.len() - FILTER_TAG_LEN;
+        let mut tag = [0u8; FILTER_TAG_LEN];
+        tag.copy_from_slice(&wire[signed_len..]);
+        if self
+            .match_filter_tag(wgid, FILTER_DOMAIN_BKB1, &wire[..signed_len], &[], &tag)
+            .is_none()
+        {
+            return Err(CryptoError::HandshakeFailed(
+                "BKB1 fast-rejected: rolling wire_gid / HMAC mismatch".into(),
+            ));
+        }
+
+        let body = &wire[..signed_len - 64];
         let mut sig_b = [0u8; 64];
-        sig_b.copy_from_slice(&wire[wire.len() - 64..]);
+        sig_b.copy_from_slice(&wire[signed_len - 64..signed_len]);
         let vk = VerifyingKey::from_bytes(&self.nodes[leaf_to_node(sender as usize)].ed25519_pk)
             .map_err(|_| CryptoError::HandshakeFailed("Bad beacon sender key".into()))?;
         let mut sh = Sha256::new();
@@ -2329,7 +2539,7 @@ impl BeeKemMember {
         }
         Ok((
             BeeKemBeacon {
-                group_id: gid,
+                group_id: self.group_id,
                 sender_leaf: sender,
                 lamport,
                 active_mask,
@@ -2343,28 +2553,76 @@ impl BeeKemMember {
     pub fn build_sync_request(&self, wanted_op_id: &OpId) -> [u8; SYNC_REQ_LEN] {
         let mut req = [0u8; SYNC_REQ_LEN];
         req[0..4].copy_from_slice(MAGIC_BK_SYNC_REQ);
-        req[4..6].copy_from_slice(&self.group_id.to_be_bytes());
+        req[4..6].copy_from_slice(&self.cur_filter.wire_gid.to_be_bytes());
         req[6] = self.leaf_idx as u8;
         req[7] = 0;
         req[8..24].copy_from_slice(wanted_op_id);
+        let tag = compute_filter_tag(&self.cur_filter.key, FILTER_DOMAIN_BKQ1, &req[..24], &[]);
+        req[24..28].copy_from_slice(&tag);
         req
+    }
+
+    /// Authenticate and parse a 28-byte `BKQ1` sync request against `(cur_filter, prev_filter)`.
+    /// Returns the matched `SwarmFilterSlot` so replies use the exact filter key the requester holds!
+    pub fn verify_sync_request(&self, wire: &[u8]) -> Option<(SwarmFilterSlot, u8, OpId)> {
+        if wire.len() != SYNC_REQ_LEN || &wire[0..4] != MAGIC_BK_SYNC_REQ {
+            return None;
+        }
+        let wgid = u16::from_be_bytes([wire[4], wire[5]]);
+        let req_leaf = wire[6];
+        if (req_leaf as usize) >= self.num_leaves || self.is_revoked(req_leaf as usize) {
+            return None;
+        }
+        let mut tag = [0u8; FILTER_TAG_LEN];
+        tag.copy_from_slice(&wire[24..28]);
+        let matched = self.match_filter_tag(wgid, FILTER_DOMAIN_BKQ1, &wire[..24], &[], &tag)?;
+        let mut id = [0u8; OP_ID_LEN];
+        id.copy_from_slice(&wire[8..24]);
+        Some((matched, req_leaf, id))
+    }
+
+    /// Authenticate and parse a 20-byte `BKN1` Selective Chunk-Bitmap NACK against `(cur_filter, prev_filter)`.
+    pub fn verify_chunk_nack(&self, wire: &[u8]) -> Option<(SwarmFilterSlot, u8, u8, u64)> {
+        if wire.len() != NACK_LEN || &wire[0..4] != MAGIC_BK_NACK {
+            return None;
+        }
+        let wgid = u16::from_be_bytes([wire[4], wire[5]]);
+        let ftag = wire[6];
+        let total = wire[7];
+        if total < 2 || (total as usize) > MAX_CHUNKS {
+            return None;
+        }
+        let missing = u64::from_be_bytes([
+            wire[8], wire[9], wire[10], wire[11], wire[12], wire[13], wire[14], wire[15],
+        ]);
+        if missing == 0 {
+            return None;
+        }
+        let mut tag = [0u8; FILTER_TAG_LEN];
+        tag.copy_from_slice(&wire[16..20]);
+        let matched = self.match_filter_tag(wgid, FILTER_DOMAIN_BKN1, &wire[..16], &[], &tag)?;
+        Some((matched, ftag, total, missing))
     }
 
     pub fn parse_sync_request(wire: &[u8]) -> Option<(u16, u8, OpId)> {
         if wire.len() != SYNC_REQ_LEN || &wire[0..4] != MAGIC_BK_SYNC_REQ {
             return None;
         }
-        let gid = u16::from_be_bytes([wire[4], wire[5]]);
+        let wgid = u16::from_be_bytes([wire[4], wire[5]]);
         let req_leaf = wire[6];
         let mut id = [0u8; OP_ID_LEN];
         id.copy_from_slice(&wire[8..24]);
-        Some((gid, req_leaf, id))
+        Some((wgid, req_leaf, id))
     }
 
     pub fn wipe_group_state(&mut self) {
         self.in_group = false;
         self.has_reunion_key = false;
         self.reunion_auth_key.zeroize();
+        self.has_synced_filter = false;
+        self.cur_filter.wipe();
+        self.prev_filter.wipe();
+        self.last_op_tx_filter.wipe();
         for s in &mut self.key_ring {
             s.wipe();
         }
@@ -2409,7 +2667,7 @@ impl BeeKemMember {
         let sender_leaf = self.leaf_idx as u8;
 
         let mut gh = [0u8; BK_GROUP_HEADER_LEN];
-        gh[0..2].copy_from_slice(&self.group_id.to_be_bytes());
+        gh[0..2].copy_from_slice(&slot.obf_gid.to_be_bytes());
         gh[2..6].copy_from_slice(&slot.key_id);
         gh[6] = flags_cipher;
         gh[7] = sender_leaf;
@@ -2485,7 +2743,7 @@ impl BeeKemMember {
         }
 
         let gh = &wire[10..10 + BK_GROUP_HEADER_LEN];
-        let gid = u16::from_be_bytes([gh[0], gh[1]]);
+        let gid_wire = u16::from_be_bytes([gh[0], gh[1]]);
         let mut key_id = [0u8; KEY_ID_LEN];
         key_id.copy_from_slice(&gh[2..6]);
         let pkt_cipher_u8 = gh[6] & 0x03;
@@ -2493,11 +2751,10 @@ impl BeeKemMember {
         let counter = u64::from_be_bytes([
             gh[8], gh[9], gh[10], gh[11], gh[12], gh[13], gh[14], gh[15],
         ]);
-        if gid != self.group_id
-            || (sender_leaf as usize) >= self.num_leaves
+        if (sender_leaf as usize) >= self.num_leaves
             || cipher_from_u8(pkt_cipher_u8) != Some(self.cipher)
         {
-            return BeeKemDecryptStatus::Rejected("Group/sender/cipher mismatch");
+            return BeeKemDecryptStatus::Rejected("Sender/cipher mismatch");
         }
         if self.is_revoked(sender_leaf as usize) {
             return BeeKemDecryptStatus::Rejected("Sender leaf permanently revoked");
@@ -2516,6 +2773,9 @@ impl BeeKemMember {
                 };
             }
         };
+        if gid_wire != self.key_ring[slot_idx].obf_gid {
+            return BeeKemDecryptStatus::Rejected("Obfuscated group ID mismatch");
+        }
 
         // Read-only anti-replay precheck BEFORE AEAD verify
         if !self.key_ring[slot_idx].sender_replay[sender_leaf as usize].check(counter) {
@@ -2847,7 +3107,7 @@ pub fn parse_op(wire: &[u8]) -> Result<BeeKemOp, CryptoError> {
 }
 
 // ============================================================================
-// COMPACT 8-BYTE "SC" 250-BYTE ESP-NOW CHUNKING & REASSEMBLER
+// AUTHENTICATED 12-BYTE "SC" 250-BYTE ESP-NOW CHUNKING & 2-SLOT LRU REASSEMBLER
 // ============================================================================
 
 pub fn compute_frame_tag(frame: &[u8]) -> u8 {
@@ -2859,43 +3119,83 @@ pub fn compute_frame_tag(frame: &[u8]) -> u8 {
     ((h ^ (h >> 8) ^ (h >> 16) ^ (h >> 24)) & 0xFF) as u8
 }
 
-pub fn packetize_beekem(frame: &[u8]) -> Vec<Vec<u8>> {
+/// Packetize a `BKO1` control frame into `<= 250 B` `"SC"` chunks carrying rolling `wire_gid`
+/// and a per-chunk 32-bit `HMAC-SHA256` admission tag checked before reassembly.
+pub fn packetize_beekem_filtered(frame: &[u8], filter: &SwarmFilterSlot) -> Vec<Vec<u8>> {
     if frame.len() <= CHUNK_MAX_PAYLOAD {
         return vec![frame.to_vec()];
     }
     let total_chunks = frame.len().div_ceil(CHUNK_MAX_PAYLOAD);
     assert!(total_chunks <= MAX_CHUNKS);
-    let gid_hi = frame.get(4).copied().unwrap_or(0);
-    let gid_lo = frame.get(5).copied().unwrap_or(0);
+    let wg = filter.wire_gid.to_be_bytes();
     let last_len = (frame.len() - (total_chunks - 1) * CHUNK_MAX_PAYLOAD) as u8;
     let ftag = compute_frame_tag(frame);
     let mut out = Vec::with_capacity(total_chunks);
     for idx in 0..total_chunks {
         let start = idx * CHUNK_MAX_PAYLOAD;
         let end = (start + CHUNK_MAX_PAYLOAD).min(frame.len());
-        let mut pkt = Vec::with_capacity(CHUNK_HEADER_LEN + (end - start));
+        let payload = &frame[start..end];
+        let mut pkt = Vec::with_capacity(CHUNK_HEADER_LEN + payload.len());
         pkt.extend_from_slice(MAGIC_CHUNK);
-        pkt.push(gid_hi);
-        pkt.push(gid_lo);
+        pkt.push(wg[0]);
+        pkt.push(wg[1]);
         pkt.push(idx as u8);
         pkt.push(total_chunks as u8);
         pkt.push(last_len);
         pkt.push(ftag);
-        pkt.extend_from_slice(&frame[start..end]);
+        let tag = compute_filter_tag(&filter.key, FILTER_DOMAIN_SC, &pkt[0..8], payload);
+        pkt.extend_from_slice(&tag);
+        pkt.extend_from_slice(payload);
         debug_assert!(pkt.len() <= 250);
         out.push(pkt);
     }
     out
 }
 
-pub struct BeeKemReassembler {
+#[derive(Clone)]
+struct ReasmSlot {
     active: bool,
-    group_id: u16,
+    wire_gid: u16,
+    filter_slot: SwarmFilterSlot,
     total_chunks: usize,
     total_len: usize,
     frame_tag: u8,
     received_mask: u64,
+    last_touch: u64,
     buf: Vec<u8>,
+}
+
+impl ReasmSlot {
+    fn empty() -> Self {
+        Self {
+            active: false,
+            wire_gid: 0,
+            filter_slot: SwarmFilterSlot::empty(),
+            total_chunks: 0,
+            total_len: 0,
+            frame_tag: 0,
+            received_mask: 0,
+            last_touch: 0,
+            buf: Vec::new(),
+        }
+    }
+
+    fn missing_mask(&self) -> u64 {
+        if !self.active || self.total_chunks == 0 {
+            return 0;
+        }
+        let full_mask = if self.total_chunks == 64 {
+            u64::MAX
+        } else {
+            (1u64 << self.total_chunks) - 1
+        };
+        full_mask & !self.received_mask
+    }
+}
+
+pub struct BeeKemReassembler {
+    slots: [ReasmSlot; REASM_SLOTS],
+    clock: u64,
 }
 
 impl Default for BeeKemReassembler {
@@ -2907,17 +3207,15 @@ impl Default for BeeKemReassembler {
 impl BeeKemReassembler {
     pub fn new() -> Self {
         Self {
-            active: false,
-            group_id: 0,
-            total_chunks: 0,
-            total_len: 0,
-            frame_tag: 0,
-            received_mask: 0,
-            buf: Vec::new(),
+            slots: core::array::from_fn(|_| ReasmSlot::empty()),
+            clock: 0,
         }
     }
 
-    pub fn feed(&mut self, pkt: &[u8]) -> Option<Vec<u8>> {
+    /// Feed an incoming packet through the rolling `wire_gid` + 32-bit `HMAC-SHA256` L2 admission
+    /// gate into the 2-slot LRU reassembler. Foreign or spoofed chunks are rejected BEFORE any
+    /// slot is mutated or evicted!
+    pub fn feed_filtered(&mut self, pkt: &[u8], member: &BeeKemMember) -> Option<Vec<u8>> {
         if pkt.len() >= 4
             && (&pkt[..4] == MAGIC_BK_OP
                 || &pkt[..4] == MAGIC_BK_BEACON
@@ -2929,11 +3227,13 @@ impl BeeKemReassembler {
         if pkt.len() <= CHUNK_HEADER_LEN || &pkt[..2] != MAGIC_CHUNK {
             return None;
         }
-        let gid = u16::from_be_bytes([pkt[2], pkt[3]]);
+        let wgid = u16::from_be_bytes([pkt[2], pkt[3]]);
         let idx = pkt[4] as usize;
         let total = pkt[5] as usize;
         let last_len = pkt[6] as usize;
         let ftag = pkt[7];
+        let mut tag = [0u8; FILTER_TAG_LEN];
+        tag.copy_from_slice(&pkt[8..12]);
         let payload = &pkt[CHUNK_HEADER_LEN..];
 
         if total < 2 || total > MAX_CHUNKS || idx >= total || last_len == 0 || last_len > CHUNK_MAX_PAYLOAD {
@@ -2946,87 +3246,105 @@ impl BeeKemReassembler {
             return None;
         }
 
-        if !self.active
-            || self.group_id != gid
-            || self.total_chunks != total
-            || self.total_len != tlen
-            || self.frame_tag != ftag
-        {
-            self.active = true;
-            self.group_id = gid;
-            self.total_chunks = total;
-            self.total_len = tlen;
-            self.frame_tag = ftag;
-            self.received_mask = 0;
-            self.buf = vec![0u8; tlen];
+        // Strict L2 HMAC gate for synced members; bootstrap bypass ONLY for unjoined non-revoked newcomers!
+        let matched_slot = match member.match_filter_tag(wgid, FILTER_DOMAIN_SC, &pkt[0..8], payload, &tag) {
+            Some(s) => s,
+            None => {
+                if !member.has_synced_filter && !member.is_revoked(member.leaf_idx) {
+                    member.current_filter()
+                } else {
+                    return None;
+                }
+            }
+        };
+
+        self.clock += 1;
+        let now = self.clock;
+
+        // 1. Match existing active slot
+        let mut chosen = self.slots.iter().position(|s| {
+            s.active
+                && s.wire_gid == wgid
+                && s.total_chunks == total
+                && s.total_len == tlen
+                && s.frame_tag == ftag
+        });
+
+        // 2. Otherwise allocate an inactive slot or evict LRU slot
+        if chosen.is_none() {
+            let idx_slot = self
+                .slots
+                .iter()
+                .position(|s| !s.active)
+                .unwrap_or_else(|| {
+                    self.slots
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, s)| s.last_touch)
+                        .map(|(i, _)| i)
+                        .unwrap_or(0)
+                });
+            let s = &mut self.slots[idx_slot];
+            s.active = true;
+            s.wire_gid = wgid;
+            s.filter_slot = matched_slot;
+            s.total_chunks = total;
+            s.total_len = tlen;
+            s.frame_tag = ftag;
+            s.received_mask = 0;
+            s.buf = vec![0u8; tlen];
+            chosen = Some(idx_slot);
         }
 
-        self.buf[offset..offset + expected].copy_from_slice(payload);
-        self.received_mask |= 1u64 << idx;
+        let s = &mut self.slots[chosen.unwrap()];
+        s.last_touch = now;
+        s.buf[offset..offset + expected].copy_from_slice(payload);
+        s.received_mask |= 1u64 << idx;
         let full_mask = if total == 64 { u64::MAX } else { (1u64 << total) - 1 };
-        if self.received_mask == full_mask {
-            self.active = false;
-            self.received_mask = 0;
-            return Some(std::mem::take(&mut self.buf));
+        if s.received_mask == full_mask {
+            s.active = false;
+            s.received_mask = 0;
+            return Some(std::mem::take(&mut s.buf));
         }
         None
     }
 
     pub fn is_incomplete(&self) -> bool {
-        self.active && self.missing_mask() != 0
+        self.slots.iter().any(|s| s.active && s.missing_mask() != 0)
     }
 
     pub fn missing_mask(&self) -> u64 {
-        if !self.active || self.total_chunks == 0 {
-            return 0;
-        }
-        let full_mask = if self.total_chunks == 64 {
-            u64::MAX
-        } else {
-            (1u64 << self.total_chunks) - 1
-        };
-        full_mask & !self.received_mask
+        self.slots
+            .iter()
+            .filter(|s| s.active && s.missing_mask() != 0)
+            .min_by_key(|s| s.last_touch)
+            .map(|s| s.missing_mask())
+            .unwrap_or(0)
     }
 
-    /// Build a 16-byte `BKN1` Selective Chunk-Bitmap NACK requesting ONLY the missing chunks
-    /// of the currently buffered multi-chunk `BKO1` frame (fits in 1 tiny ESP-NOW packet!).
+    /// Build a 20-byte authenticated `BKN1` Selective Chunk-Bitmap NACK requesting ONLY missing chunks.
     pub fn build_chunk_nack(&self) -> Option<[u8; NACK_LEN]> {
-        let missing = self.missing_mask();
-        if !self.active || missing == 0 {
-            return None;
-        }
+        let s = self
+            .slots
+            .iter()
+            .filter(|s| s.active && s.missing_mask() != 0 && s.filter_slot.valid)
+            .min_by_key(|s| s.last_touch)?;
+        let missing = s.missing_mask();
         let mut out = [0u8; NACK_LEN];
         out[0..4].copy_from_slice(MAGIC_BK_NACK);
-        out[4..6].copy_from_slice(&self.group_id.to_be_bytes());
-        out[6] = self.frame_tag;
-        out[7] = self.total_chunks as u8;
+        out[4..6].copy_from_slice(&s.filter_slot.wire_gid.to_be_bytes());
+        out[6] = s.frame_tag;
+        out[7] = s.total_chunks as u8;
         out[8..16].copy_from_slice(&missing.to_be_bytes());
+        let tag = compute_filter_tag(&s.filter_slot.key, FILTER_DOMAIN_BKN1, &out[..16], &[]);
+        out[16..20].copy_from_slice(&tag);
         Some(out)
     }
 
-    /// Parse a 16-byte `BKN1` Selective Chunk-Bitmap NACK: `(group_id, frame_tag, total_chunks, missing_mask)`.
-    pub fn parse_chunk_nack(wire: &[u8]) -> Option<(u16, u8, u8, u64)> {
-        if wire.len() != NACK_LEN || &wire[0..4] != MAGIC_BK_NACK {
-            return None;
-        }
-        let gid = u16::from_be_bytes([wire[4], wire[5]]);
-        let ftag = wire[6];
-        let total = wire[7];
-        if total < 2 || (total as usize) > MAX_CHUNKS {
-            return None;
-        }
-        let missing = u64::from_be_bytes([
-            wire[8], wire[9], wire[10], wire[11], wire[12], wire[13], wire[14], wire[15],
-        ]);
-        if missing == 0 {
-            return None;
-        }
-        Some((gid, ftag, total, missing))
-    }
-
-    /// Return ONLY the missing `"SC"` chunks from `frame` matching `(frame_tag, total_chunks, missing_mask)`.
-    pub fn select_missing_chunks(
+    /// Return ONLY the missing `"SC"` chunks from `frame` authenticated with `filter`.
+    pub fn select_missing_chunks_filtered(
         frame: &[u8],
+        filter: &SwarmFilterSlot,
         frame_tag: u8,
         total_chunks: u8,
         missing_mask: u64,
@@ -3034,7 +3352,7 @@ impl BeeKemReassembler {
         if compute_frame_tag(frame) != frame_tag {
             return Vec::new();
         }
-        let all = packetize_beekem(frame);
+        let all = packetize_beekem_filtered(frame, filter);
         if all.len() != total_chunks as usize {
             return Vec::new();
         }

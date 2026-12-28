@@ -8,8 +8,9 @@ use ed25519_dalek::{Signer, SigningKey};
 use rand::{Rng, SeedableRng};
 use sec_mavlink::crypto::aead::CipherSuite;
 use sec_mavlink::crypto::beekem::{
-    cipher_to_u8, derive_mlkem_from_seed, derive_x25519_from_seed, hex_decode, packetize_beekem,
-    BeeKemMember, BeeKemMode, BeeKemProvisioningConfig, BeeKemReassembler,
+    cipher_to_u8, derive_mlkem_from_seed, derive_x25519_from_seed, hex_decode,
+    packetize_beekem_filtered, BeeKemMember, BeeKemMode, BeeKemProvisioningConfig,
+    BeeKemReassembler, SwarmFilterSlot,
 };
 use sec_mavlink::messages::standard::Heartbeat;
 use serde_json::{json, Value};
@@ -109,11 +110,12 @@ fn drain(sock: &UdpSocket) {
 fn send_chunks(
     sock: &UdpSocket,
     frame: &[u8],
+    filter: &SwarmFilterSlot,
     loss_prob: f64,
     repeats: usize,
     rng: &mut rand::rngs::StdRng,
 ) -> usize {
-    let chunks = packetize_beekem(frame);
+    let chunks = packetize_beekem_filtered(frame, filter);
     for r in 0..repeats {
         for (i, ch) in chunks.iter().enumerate() {
             if loss_prob <= 0.0 || rng.gen::<f64>() >= loss_prob {
@@ -259,11 +261,12 @@ fn main() {
 
             for _ in 0..args.scaling_runs {
                 let (_, op) = swarm[0].create_update(0, 0).unwrap();
+                let tx_flt = swarm[0].last_op_tx_filter();
                 swarm[leaf].process_op(&op).unwrap();
                 op_bytes = op.len();
                 let t0 = Instant::now();
                 drain(&sock);
-                op_chunks = send_chunks(&sock, &op, 0.0, 1, &mut rng);
+                op_chunks = send_chunks(&sock, &op, &tx_flt, 0.0, 1, &mut rng);
                 if let Some(a) = wait_bka9(&sock, 2000) {
                     if a.status == 1 && a.tree_hash_prefix == swarm[leaf].tree_hash()[..8] {
                         rtt_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
@@ -308,7 +311,9 @@ fn main() {
             seq = seq.wrapping_add(1);
 
             let (_, op_a) = swarm[0].create_update(0x00F0, 0).unwrap();
+            let flt_a = swarm[0].last_op_tx_filter();
             let (_, op_b) = swarm[4].create_update(0x000F, 0).unwrap();
+            let flt_b = swarm[4].last_op_tx_filter();
             for &i in &[1, 2, 3] { swarm[i].process_op(&op_a).unwrap(); }
             for &i in &[5, 6, 7] { swarm[i].process_op(&op_b).unwrap(); }
             let pre_b = swarm[6].encrypt_group_mavlink(106, 1, &Heartbeat::new_quadrotor_active()).unwrap();
@@ -317,10 +322,10 @@ fn main() {
             for &i in &[4, 5, 6, 7] { swarm[i].process_op(&op_a).unwrap(); }
 
             drain(&sock);
-            send_chunks(&sock, &op_a, 0.0, 1, &mut rng);
+            send_chunks(&sock, &op_a, &flt_a, 0.0, 1, &mut rng);
             let _ = wait_bka9(&sock, 1500);
             drain(&sock);
-            send_chunks(&sock, &op_b, 0.0, 1, &mut rng);
+            send_chunks(&sock, &op_b, &flt_b, 0.0, 1, &mut rng);
             let _ = wait_bka9(&sock, 1500);
 
             drain(&sock);
@@ -342,7 +347,7 @@ fn main() {
                 if let Ok(n) = sock.recv(&mut buf) {
                     if let Some(a) = parse_bka9(&buf[..n]) {
                         got_ack = Some(a);
-                    } else if let Some(full) = reasm.feed(&buf[..n]) {
+                    } else if let Some(full) = reasm.feed_filtered(&buf[..n], &swarm[7]) {
                         if full.len() > 20 && &full[..4] == b"BKO1" {
                             got_op = Some(full);
                         }
@@ -387,15 +392,16 @@ fn main() {
             seq = seq.wrapping_add(1);
             for _ in 0..args.loss_runs {
                 let (_, op) = swarm[0].create_update(0, 0).unwrap();
+                let tx_flt = swarm[0].last_op_tx_filter();
                 drain(&sock);
-                send_chunks(&sock, &op, lp, rep, &mut rng);
+                send_chunks(&sock, &op, &tx_flt, lp, rep, &mut rng);
                 if let Some(a) = wait_bka9(&sock, 1200) {
                     if a.status == 1 || a.status == 5 {
                         if rep == 1 { rep1_ok += 1; } else { rep2_ok += 1; }
                     }
                 }
                 if swarm[leaf].process_op(&op).is_ok() {
-                    send_chunks(&sock, &op, 0.0, 1, &mut rng);
+                    send_chunks(&sock, &op, &tx_flt, 0.0, 1, &mut rng);
                     let _ = wait_bka9(&sock, 800);
                 }
             }
@@ -414,11 +420,82 @@ fn main() {
         );
     }
 
+    // Campaign D: Co-Channel group_id Collision & Fast-Reject L2 HMAC Gate on Physical ESP32
+    let (mut swarm_d, lsk_d) = build_swarm(&cfg, 8, BeeKemMode::PqHybrid);
+    let leaf_d = cfg.esp32_leaf_idx;
+    let _ = reconfig(&sock, &lsk_d, cfg.group_id, 8, BeeKemMode::PqHybrid, leaf_d, seq);
+    let mut bkb1_reject_us = Vec::new();
+    let mut bkn1_reject_us = Vec::new();
+    let mut forged_b = swarm_d[0].create_beacon(0x00FF);
+    let blen = forged_b.len();
+    forged_b[blen - 1] ^= 0x5A; // Same wire_gid, corrupted 32-bit HMAC tag
+    for _ in 0..50 {
+        drain(&sock);
+        let _ = sock.send(&forged_b);
+        if let Some(a) = wait_bka9(&sock, 500) {
+            if a.status == 0 && a.total_us > 0 {
+                bkb1_reject_us.push(a.total_us as f64);
+            }
+        }
+    }
+    let mut forged_nack = [0u8; 20];
+    forged_nack[0..4].copy_from_slice(b"BKN1");
+    forged_nack[4..6].copy_from_slice(&swarm_d[0].current_wire_gid().to_be_bytes());
+    forged_nack[6] = 0x42;
+    forged_nack[7] = 22;
+    forged_nack[8..16].copy_from_slice(&0xFFFF_FFFF_FFFF_FFFFu64.to_be_bytes());
+    forged_nack[16..20].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+    for _ in 0..50 {
+        drain(&sock);
+        let _ = sock.send(&forged_nack);
+        if let Some(a) = wait_bka9(&sock, 500) {
+            if a.status == 0 && a.total_us > 0 {
+                bkn1_reject_us.push(a.total_us as f64);
+            }
+        }
+    }
+    // Mid-reassembly hijacking resistance on physical ESP32:
+    let (_, op_d) = swarm_d[0].create_update(0, 0).unwrap();
+    let tx_flt_d = swarm_d[0].last_op_tx_filter();
+    swarm_d[leaf_d].process_op(&op_d).unwrap();
+    let chunks_d = packetize_beekem_filtered(&op_d, &tx_flt_d);
+    let mut bad_chunk = chunks_d[0].clone();
+    bad_chunk[8] ^= 0xFF; // Identical wire_gid, wrong HMAC
+    let mid = chunks_d.len() / 2;
+    drain(&sock);
+    for ch in &chunks_d[..mid] {
+        let _ = sock.send(ch);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for _ in 0..10 {
+        let _ = sock.send(&bad_chunk);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for ch in &chunks_d[mid..] {
+        let _ = sock.send(ch);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let hijack_survived = wait_bka9(&sock, 2000)
+        .map(|a| a.status == 1 && a.tree_hash_prefix == swarm_d[leaf_d].tree_hash()[..8])
+        .unwrap_or(false);
+    let camp_d = json!({
+        "bkb1_colliding_wire_gid_fast_reject_us": summarize(&bkb1_reject_us),
+        "bkn1_colliding_wire_gid_fast_reject_us": summarize(&bkn1_reject_us),
+        "mid_reassembly_hijack_survived": hijack_survived,
+    });
+    println!(
+        "  [Co-Channel Fast-Reject] BKB1={}/50 ({} us) | BKN1={}/50 ({} us) | HijackSurvived={}",
+        bkb1_reject_us.len(), camp_d["bkb1_colliding_wire_gid_fast_reject_us"]["mean"],
+        bkn1_reject_us.len(), camp_d["bkn1_colliding_wire_gid_fast_reject_us"]["mean"],
+        hijack_survived
+    );
+
     let report = json!({
-        "protocol": "Embedded PQ-BeeKEM (ML-KEM-512 + X25519 + Dual-Tier ML-DSA-44/PQ-HMAC, Seed-Only RAM)",
+        "protocol": "Embedded PQ-BeeKEM (ML-KEM-512 + X25519 + Dual-Tier ML-DSA-44/PQ-HMAC, Seed-Only RAM, Rolling wire_gid + HMAC Gate)",
         "campaign_a_scaling": camp_a,
         "campaign_b_split_merge": camp_b,
         "campaign_c_pq_broadcast_loss": camp_c,
+        "campaign_d_cochannel_fast_reject": camp_d,
     });
     if let Some(p) = args.out_json.parent() {
         fs::create_dir_all(p).unwrap();

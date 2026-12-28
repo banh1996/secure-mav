@@ -120,10 +120,11 @@ void send_raw(const IPAddress& ip, uint16_t port, const uint8_t* data, size_t le
     udp.endPacket();
 }
 
-void send_bk_chunked(const IPAddress& ip, uint16_t port, const uint8_t* frame, size_t len) {
+void send_bk_chunked(const IPAddress& ip, uint16_t port, const uint8_t* frame, size_t len,
+                     const BeeKem::SwarmFilterSlot& flt) {
     size_t n = BeeKem::chunk_count(len);
     for (size_t i = 0; i < n; ++i) {
-        size_t plen = BeeKem::build_chunk(frame, len, i, tx_chunk_buf);
+        size_t plen = BeeKem::build_chunk_filtered(frame, len, i, flt, tx_chunk_buf);
         if (plen > 0) {
             send_raw(ip, port, tx_chunk_buf, plen);
             if (n > 1 && i + 1 < n) delay(2);
@@ -162,11 +163,12 @@ void send_espnow_raw(const uint8_t* data, size_t len) {
 }
 
 // 2x Jittered Broadcast Repetition for unacknowledged ESP-NOW control frames!
-void send_espnow_chunked(const uint8_t* frame, size_t len, uint8_t repeats = 2) {
+void send_espnow_chunked(const uint8_t* frame, size_t len, const BeeKem::SwarmFilterSlot& flt,
+                         uint8_t repeats = 2) {
     size_t n = BeeKem::chunk_count(len);
     for (uint8_t rep = 0; rep < repeats; ++rep) {
         for (size_t i = 0; i < n; ++i) {
-            size_t plen = BeeKem::build_chunk(frame, len, i, tx_chunk_buf);
+            size_t plen = BeeKem::build_chunk_filtered(frame, len, i, flt, tx_chunk_buf);
             if (plen > 0) {
                 send_espnow_raw(tx_chunk_buf, plen);
                 if (n > 1 && i + 1 < n) delay(3);
@@ -295,7 +297,7 @@ void handle_beekem_control(
             Serial.printf("[BEEKEM CREATE] abs=0x%04X rev=0x%04X | %u B (%u ch) | CPU=%.2f ms | Heads=%u\r\n",
                           abs_m, rev_m, (unsigned)n, (unsigned)BeeKem::chunk_count(n),
                           bk_leaf.last_create_op_us / 1000.0f, (unsigned)bk_leaf.num_heads);
-            send_bk_chunked(ip, port, out, n);
+            send_bk_chunked(ip, port, out, n, bk_leaf.last_op_tx_filter);
             send_bka9_ack(ip, port, 1, bk_leaf.last_create_op_us, 0, 0);
         } else {
             send_bka9_ack(ip, port, 0, 0, 0, 0);
@@ -372,7 +374,7 @@ void handle_beekem_control(
         return;
     }
 
-    // BKB1: Signed Swarm Beacon (single <= 144 B frame)
+    // BKB1: Signed Swarm Beacon (100..148 B, rolling wire_gid + 4-B fast-reject HMAC)
     if (memcmp(frame, "BKB1", 4) == 0) {
         uint8_t sender = 0, unk_cnt = 0;
         uint32_t plamp = 0;
@@ -388,47 +390,60 @@ void handle_beekem_control(
 #endif
             for (uint8_t i = 0; i < unk_cnt; ++i) {
                 uint8_t req[BeeKem::SYNC_REQ_LEN];
-                bk_leaf.build_sync_request(unk_heads[i], req);
+                if (bk_leaf.build_sync_request(unk_heads[i], req) == BeeKem::SYNC_REQ_LEN) {
 #if !BEEKEM_TRANSPORT_ESPNOW
-                send_raw(ip, port, req, sizeof(req));
+                    send_raw(ip, port, req, sizeof(req));
 #else
-                send_espnow_raw(req, sizeof(req));
+                    send_espnow_raw(req, sizeof(req));
 #endif
+                }
             }
 #if !BEEKEM_TRANSPORT_ESPNOW
             send_bka9_ack(ip, port, 1, 0, 0, 0);
 #endif
-        }
-        return;
-    }
-
-    // BKQ1: Missing-Op Sync Request (24 B) -> Serve cached raw BKO1
-    if (len == BeeKem::SYNC_REQ_LEN && memcmp(frame, "BKQ1", 4) == 0) {
-        size_t clen = 0;
-        const uint8_t* cached = bk_leaf.get_cached_op(frame + 8, &clen);
-        if (cached && clen > 0) {
+        } else {
 #if !BEEKEM_TRANSPORT_ESPNOW
-            send_bk_chunked(ip, port, cached, clen);
-#else
-            send_espnow_chunked(cached, clen, 1);
+            send_bka9_ack(ip, port, 0, bk_leaf.last_filter_reject_us, 0, 0);
 #endif
         }
         return;
     }
 
-    // BKN1: 16-Byte Selective Chunk-Bitmap NACK -> Retransmit ONLY missing "SC" chunks!
+    // BKQ1: Authenticated 28-Byte Missing-Op Sync Request -> Serve cached raw BKO1 using matched filter slot
+    if (len == BeeKem::SYNC_REQ_LEN && memcmp(frame, "BKQ1", 4) == 0) {
+        BeeKem::SwarmFilterSlot matched_flt;
+        uint8_t req_leaf = 0;
+        uint8_t wanted[BeeKem::OP_ID_LEN] = {};
+        if (bk_leaf.verify_sync_request(frame, len, &matched_flt, &req_leaf, wanted)) {
+            size_t clen = 0;
+            const uint8_t* cached = bk_leaf.get_cached_op(wanted, &clen);
+            if (cached && clen > 0) {
+#if !BEEKEM_TRANSPORT_ESPNOW
+                send_bk_chunked(ip, port, cached, clen, matched_flt);
+#else
+                send_espnow_chunked(cached, clen, matched_flt, 1);
+#endif
+            }
+        } else {
+#if !BEEKEM_TRANSPORT_ESPNOW
+            send_bka9_ack(ip, port, 0, bk_leaf.last_filter_reject_us, 0, 0);
+#endif
+        }
+        return;
+    }
+
+    // BKN1: Authenticated 20-Byte Selective Chunk-Bitmap NACK -> Retransmit ONLY missing "SC" chunks!
     if (len == BeeKem::NACK_LEN && memcmp(frame, "BKN1", 4) == 0) {
-        uint16_t ngid = 0;
+        BeeKem::SwarmFilterSlot matched_flt;
         uint8_t ftag = 0, total = 0;
         uint64_t miss_mask = 0;
-        if (BeeKem::Reassembler::parse_chunk_nack(frame, len, &ngid, &ftag, &total, &miss_mask) &&
-            ngid == bk_leaf.group_id) {
+        if (bk_leaf.verify_chunk_nack(frame, len, &matched_flt, &ftag, &total, &miss_mask)) {
             size_t clen = 0;
             const uint8_t* cached = bk_leaf.get_cached_op_by_frame_tag(ftag, total, &clen);
             if (cached && clen > 0) {
                 for (uint8_t idx = 0; idx < total; ++idx) {
                     if ((miss_mask & (1ULL << idx)) != 0) {
-                        size_t plen = BeeKem::build_chunk(cached, clen, idx, tx_chunk_buf);
+                        size_t plen = BeeKem::build_chunk_filtered(cached, clen, idx, matched_flt, tx_chunk_buf);
                         if (plen > 0) {
 #if !BEEKEM_TRANSPORT_ESPNOW
                             send_raw(ip, port, tx_chunk_buf, plen);
@@ -440,6 +455,10 @@ void handle_beekem_control(
                     }
                 }
             }
+        } else {
+#if !BEEKEM_TRANSPORT_ESPNOW
+            send_bka9_ack(ip, port, 0, bk_leaf.last_filter_reject_us, 0, 0);
+#endif
         }
         return;
     }
@@ -455,10 +474,14 @@ void handle_incoming_frame(
 ) {
     if (len < 4) return;
 
-    // 1. Compact 8-B "SC" 250-B chunk reassembly
+    // 1. Authenticated 12-B "SC" 250-B chunk reassembly (2-slot LRU + ~25 us HMAC fast-reject)
     if (len > BeeKem::CHUNK_HEADER_LEN && data[0] == 'S' && data[1] == 'C') {
         size_t full_len = 0;
-        const uint8_t* full = bk_reasm.feed_chunk(data, len, millis(), &full_len);
+        const uint8_t* full = bk_reasm.feed_chunk_filtered(
+            data, len, millis(),
+            bk_leaf.cur_filter, bk_leaf.prev_filter,
+            bk_leaf.strict_l2_filter_enabled(), &full_len
+        );
         if (full) {
 #if !BEEKEM_TRANSPORT_ESPNOW
             handle_beekem_control(ip, port, full, full_len);
@@ -744,7 +767,7 @@ void poll_serial() {
                         (unsigned)ESP.getFreeHeap()
                     );
                     if (broadcast_now) {
-                        send_espnow_chunked(out, n, 2);
+                        send_espnow_chunked(out, n, bk_leaf.last_op_tx_filter, 2);
                     }
                 } else {
                     Serial.printf("[TEST %s] FAILED (n=0, FreeHeap=%u B)\r\n", label, (unsigned)ESP.getFreeHeap());
@@ -904,7 +927,7 @@ void loop() {
                         if (n > 0) {
                             Serial.printf("[ESPNOW AUTO-SPLIT] absent=0x%04X -> Broadcast %u B (2x jittered)\r\n",
                                           abs_m, (unsigned)n);
-                            send_espnow_chunked(out, n, 2);
+                            send_espnow_chunked(out, n, bk_leaf.last_op_tx_filter, 2);
                         }
                         delete[] out;
                     }
@@ -933,7 +956,7 @@ void loop() {
                             bk_leaf.cached_tree_hash[4], bk_leaf.cached_tree_hash[5],
                             bk_leaf.cached_tree_hash[6], bk_leaf.cached_tree_hash[7]
                         );
-                        send_espnow_chunked(out, n, 2);
+                        send_espnow_chunked(out, n, bk_leaf.last_op_tx_filter, 2);
                     }
                     delete[] out;
                 }
@@ -941,10 +964,10 @@ void loop() {
             }
         }
 
-        // 4. Selective 16-Byte BKN1 Chunk-Bitmap NACK when an incoming multi-chunk op stalls (> 120 ms)
+        // 4. Selective 20-Byte Authenticated BKN1 Chunk-Bitmap NACK when an incoming op stalls (> 120 ms)
         if (bk_reasm.is_incomplete() && bk_reasm.age_ms(now) >= 120 && (now - last_nack_ms) >= 150) {
             uint8_t nack[BeeKem::NACK_LEN];
-            if (bk_reasm.build_chunk_nack(nack) == BeeKem::NACK_LEN) {
+            if (bk_reasm.build_chunk_nack(now, nack) == BeeKem::NACK_LEN) {
                 send_espnow_raw(nack, sizeof(nack));
                 last_nack_ms = now;
             }

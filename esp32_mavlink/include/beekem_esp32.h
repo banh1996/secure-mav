@@ -49,19 +49,21 @@ static constexpr size_t OP_ID_LEN         = 16;
 static constexpr size_t KEY_ID_LEN        = 4;
 static constexpr size_t BK_GROUP_HDR_LEN  = 16;
 
-static constexpr size_t CHUNK_HEADER_LEN  = 8; // "SC"(2) + gid(2) + idx(1) + total(1) + last_len(1) + tag(1)
-static constexpr size_t CHUNK_MAX_PAYLOAD = 242;
+static constexpr size_t FILTER_TAG_LEN    = 4;  // 32-bit fast-reject HMAC-SHA256 admission tag
+static constexpr size_t CHUNK_HEADER_LEN  = 12; // "SC"(2) + wire_gid(2) + idx(1) + total(1) + last_len(1) + tag(1) + ftag(4)
+static constexpr size_t CHUNK_MAX_PAYLOAD = 238; // 12 + 238 = 250 B (ESP-NOW v1 MTU)
 static constexpr size_t MAX_CHUNKS        = 64;
-static constexpr size_t MAX_FRAME_BYTES   = MAX_CHUNKS * CHUNK_MAX_PAYLOAD; // 15,488 B
+static constexpr size_t MAX_FRAME_BYTES   = MAX_CHUNKS * CHUNK_MAX_PAYLOAD; // 15,232 B
 static constexpr size_t MAX_OP_BYTES      = MAX_FRAME_BYTES;
+static constexpr size_t REASM_SLOTS       = 2;  // 2-slot LRU multi-frame reassembler
 
 static constexpr size_t CLASSICAL_PK_LEN      = 33; // 1 + 32
 static constexpr size_t CLASSICAL_CT_LEN      = 38; // 1 + 1 + 4 + 32 (shared op_eph_x25519_pk!)
 static constexpr size_t PQ_HYBRID_PK_NONROOT  = 1 + 32 + MlKem512::EK_BYTES; // 833 B
 static constexpr size_t PQ_HYBRID_PK_ROOT     = 1 + 32; // 33 B (Rootless mlkem_ek!)
 static constexpr size_t PQ_HYBRID_CT_LEN            = 1 + 1 + 4 + MlKem512::CT_BYTES + 32; // 806 B
-static constexpr size_t SYNC_REQ_LEN                = 24;
-static constexpr size_t NACK_LEN                    = 16; // "BKN1"(4) + gid(2) + ftag(1) + total(1) + missing_mask(8)
+static constexpr size_t SYNC_REQ_LEN                = 28; // "BKQ1"(4) + wire_gid(2) + leaf(1) + rsv(1) + op_id(16) + tag(4)
+static constexpr size_t NACK_LEN                    = 20; // "BKN1"(4) + wire_gid(2) + ftag(1) + total(1) + missing_mask(8) + tag(4)
 static constexpr size_t PQ_HMAC_LEN                 = 32;
 static constexpr size_t JOIN_PAYLOAD_CLASSICAL_LEN  = 1 + 32 + 32; // 65 B
 static constexpr size_t JOIN_PAYLOAD_PQ_HYBRID_LEN  = 1 + 32 + 32 + MlKem512::EK_BYTES; // 865 B
@@ -169,6 +171,47 @@ inline void hmac_sha256(const uint8_t* key, size_t klen,
     hi.update(ipad, 64);
     if (l1 > 0) hi.update(m1, l1);
     if (l2 > 0) hi.update(m2, l2);
+    hi.finalize(inner, 32);
+
+    SHA256 ho;
+    ho.reset();
+    ho.update(opad, 64);
+    ho.update(inner, 32);
+    ho.finalize(out, 32);
+
+    wipe(kblock, sizeof(kblock));
+    wipe(ipad, sizeof(ipad));
+    wipe(opad, sizeof(opad));
+    wipe(inner, sizeof(inner));
+}
+
+inline void hmac_sha256_3(const uint8_t* key, size_t klen,
+                          const uint8_t* m1, size_t l1,
+                          const uint8_t* m2, size_t l2,
+                          const uint8_t* m3, size_t l3,
+                          uint8_t out[32]) {
+    uint8_t kblock[64];
+    memset(kblock, 0, 64);
+    if (klen > 64) {
+        SHA256 h;
+        h.reset();
+        h.update(key, klen);
+        h.finalize(kblock, 32);
+    } else if (klen > 0) {
+        memcpy(kblock, key, klen);
+    }
+    uint8_t ipad[64], opad[64];
+    for (int i = 0; i < 64; ++i) {
+        ipad[i] = kblock[i] ^ 0x36;
+        opad[i] = kblock[i] ^ 0x5C;
+    }
+    uint8_t inner[32];
+    SHA256 hi;
+    hi.reset();
+    hi.update(ipad, 64);
+    if (l1 > 0) hi.update(m1, l1);
+    if (l2 > 0) hi.update(m2, l2);
+    if (l3 > 0) hi.update(m3, l3);
     hi.finalize(inner, 32);
 
     SHA256 ho;
@@ -295,6 +338,65 @@ inline void derive_reunion_key_from_root(
     hkdf_expand_32(prk, info, sizeof(info), out_key);
     wipe(prk, sizeof(prk));
 }
+
+inline void derive_filter_key_from_root(
+    uint16_t gid, const uint8_t op_id[OP_ID_LEN], const uint8_t root_secret[32],
+    uint8_t out_key[32]
+) {
+    uint8_t prk[32], info[32];
+    hkdf_extract(reinterpret_cast<const uint8_t*>("BEEKEM-FLT-SALT"), 15, root_secret, 32, prk);
+    memcpy(info, "BEEKEM-FLTK-V1", 14);
+    put_u16_be(info + 14, gid);
+    memcpy(info + 16, op_id, OP_ID_LEN);
+    hkdf_expand_32(prk, info, sizeof(info), out_key);
+    wipe(prk, sizeof(prk));
+}
+
+inline uint16_t derive_wire_gid(const uint8_t filter_key[32], uint16_t gid) {
+    uint8_t info[16], out[32];
+    memcpy(info, "BEEKEM-WGID-V1", 14);
+    put_u16_be(info + 14, gid);
+    hkdf_expand_32(filter_key, info, sizeof(info), out);
+    uint16_t wg = get_u16_be(out);
+    wipe(out, sizeof(out));
+    return wg;
+}
+
+inline void compute_filter_tag(const uint8_t filter_key[32], const char domain13[14],
+                               const uint8_t* p1, size_t l1,
+                               const uint8_t* p2, size_t l2,
+                               uint8_t out_tag[FILTER_TAG_LEN]) {
+    uint8_t full[32];
+    hmac_sha256_3(filter_key, 32,
+                  reinterpret_cast<const uint8_t*>(domain13), 13,
+                  p1, l1, p2, l2, full);
+    memcpy(out_tag, full, FILTER_TAG_LEN);
+    wipe(full, sizeof(full));
+}
+
+inline bool ct_equal_4(const uint8_t a[4], const uint8_t b[4]) {
+    uint8_t diff = 0;
+    for (int i = 0; i < 4; ++i) diff |= static_cast<uint8_t>(a[i] ^ b[i]);
+    return diff == 0;
+}
+
+struct SwarmFilterSlot {
+    bool     valid    = false;
+    uint16_t wire_gid = 0;
+    uint8_t  key[32]  = {};
+
+    void clear() {
+        valid = false;
+        wire_gid = 0;
+        wipe(key, sizeof(key));
+    }
+
+    void set_from_root(uint16_t gid, const uint8_t op_id[OP_ID_LEN], const uint8_t root_secret[32]) {
+        derive_filter_key_from_root(gid, op_id, root_secret, key);
+        wire_gid = derive_wire_gid(key, gid);
+        valid = true;
+    }
+};
 
 inline void compute_pq_hmac(const uint8_t reunion_key[32], const uint8_t* body, size_t body_len,
                             uint8_t out_mac[PQ_HMAC_LEN]) {
@@ -486,9 +588,9 @@ inline bool unseal_x25519_secret(
 
 inline void derive_root_traffic_key(
     uint16_t gid, const uint8_t op_id[OP_ID_LEN], const uint8_t root_secret[32],
-    uint8_t out_key[32], uint8_t out_salt[3]
+    uint8_t out_key[32], uint8_t out_salt[3], uint16_t* out_obf_gid
 ) {
-    uint8_t prk[32], ctx[30], salt_full[32];
+    uint8_t prk[32], ctx[30], tmp[32];
     hkdf_extract(reinterpret_cast<const uint8_t*>("BEEKEM-ROOT-SALT"), 16, root_secret, 32, prk);
 
     memcpy(ctx, "BEEKEM-DATA1", 12);
@@ -499,11 +601,17 @@ inline void derive_root_traffic_key(
     memcpy(ctx, "BEEKEM-SALT1", 12);
     put_u16_be(ctx + 12, gid);
     memcpy(ctx + 14, op_id, OP_ID_LEN);
-    hkdf_expand_32(prk, ctx, sizeof(ctx), salt_full);
-    memcpy(out_salt, salt_full, 3);
+    hkdf_expand_32(prk, ctx, sizeof(ctx), tmp);
+    memcpy(out_salt, tmp, 3);
+
+    memcpy(ctx, "BEEKEM-GIDM1", 12);
+    put_u16_be(ctx + 12, gid);
+    memcpy(ctx + 14, op_id, OP_ID_LEN);
+    hkdf_expand_32(prk, ctx, sizeof(ctx), tmp);
+    if (out_obf_gid) *out_obf_gid = static_cast<uint16_t>(gid ^ get_u16_be(tmp));
 
     wipe(prk, sizeof(prk));
-    wipe(salt_full, sizeof(salt_full));
+    wipe(tmp, sizeof(tmp));
 }
 
 inline void compute_op_id(const uint8_t* body, size_t body_len, uint8_t out[OP_ID_LEN]) {
@@ -586,7 +694,7 @@ inline size_t copath(size_t leaf, size_t n, size_t out[MAX_DEPTH]) {
 }
 
 // ============================================================================
-// COMPACT 8-BYTE "SC" 250-BYTE CHUNKING & 64-BIT REASSEMBLER
+// AUTHENTICATED 12-BYTE "SC" 250-BYTE CHUNKING & 2-SLOT LRU REASSEMBLER
 // ============================================================================
 inline uint8_t compute_frame_tag(const uint8_t* frame, size_t len) {
     uint32_t h = 2166136261u;
@@ -602,60 +710,89 @@ inline size_t chunk_count(size_t frame_len) {
     return (frame_len + CHUNK_MAX_PAYLOAD - 1) / CHUNK_MAX_PAYLOAD;
 }
 
-inline size_t build_chunk(const uint8_t* frame, size_t frame_len, size_t idx, uint8_t out_pkt[250]) {
+inline size_t build_chunk_filtered(const uint8_t* frame, size_t frame_len, size_t idx,
+                                   const SwarmFilterSlot& flt, uint8_t out_pkt[250]) {
     if (frame_len <= CHUNK_MAX_PAYLOAD) {
         if (idx != 0) return 0;
         memcpy(out_pkt, frame, frame_len);
         return frame_len;
     }
     size_t total = chunk_count(frame_len);
-    if (idx >= total || total > MAX_CHUNKS || frame_len > MAX_FRAME_BYTES) return 0;
+    if (idx >= total || total > MAX_CHUNKS || frame_len > MAX_FRAME_BYTES || !flt.valid) return 0;
     size_t offset = idx * CHUNK_MAX_PAYLOAD;
     size_t slice = frame_len - offset;
     if (slice > CHUNK_MAX_PAYLOAD) slice = CHUNK_MAX_PAYLOAD;
     uint8_t last_len = static_cast<uint8_t>(frame_len - (total - 1) * CHUNK_MAX_PAYLOAD);
     out_pkt[0] = 'S';
     out_pkt[1] = 'C';
-    out_pkt[2] = (frame_len >= 6) ? frame[4] : 0;
-    out_pkt[3] = (frame_len >= 6) ? frame[5] : 0;
+    put_u16_be(out_pkt + 2, flt.wire_gid);
     out_pkt[4] = static_cast<uint8_t>(idx);
     out_pkt[5] = static_cast<uint8_t>(total);
     out_pkt[6] = last_len;
     out_pkt[7] = compute_frame_tag(frame, frame_len);
+    compute_filter_tag(flt.key, "BEEKEM-F-SC01", out_pkt, 8, frame + offset, slice, out_pkt + 8);
     memcpy(out_pkt + CHUNK_HEADER_LEN, frame + offset, slice);
     return CHUNK_HEADER_LEN + slice;
 }
 
 class Reassembler {
-    uint8_t* buf = nullptr;
-    size_t   cap = 0;
-    bool     active = false;
-    uint16_t group_id = 0;
-    uint8_t  total_chunks = 0;
-    size_t   total_len = 0;
-    uint8_t  frame_tag = 0;
-    uint64_t received_mask = 0;
-    uint32_t started_ms = 0;
+    struct Slot {
+        uint8_t*        buf = nullptr;
+        size_t          cap = 0;
+        bool            active = false;
+        uint16_t        wire_gid = 0;
+        SwarmFilterSlot filter_slot;
+        uint8_t         total_chunks = 0;
+        size_t          total_len = 0;
+        uint8_t         frame_tag = 0;
+        uint64_t        received_mask = 0;
+        uint32_t        started_ms = 0;
+        uint32_t        last_rx_ms = 0;
+
+        ~Slot() { delete[] buf; filter_slot.clear(); }
+
+        void reset() {
+            active = false;
+            received_mask = 0;
+            total_len = 0;
+            filter_slot.clear();
+        }
+
+        uint64_t missing_mask() const {
+            if (!active || total_chunks == 0) return 0;
+            uint64_t full_mask = (total_chunks == 64) ? ~0ULL : ((1ULL << total_chunks) - 1ULL);
+            return full_mask & ~received_mask;
+        }
+    };
+
+    Slot slots[REASM_SLOTS];
 
 public:
+    uint32_t last_filter_reject_us = 0;
+
     Reassembler() = default;
-    ~Reassembler() { delete[] buf; }
+    ~Reassembler() = default;
     Reassembler(const Reassembler&) = delete;
     Reassembler& operator=(const Reassembler&) = delete;
 
     void reset() {
-        active = false;
-        received_mask = 0;
-        total_len = 0;
+        for (size_t i = 0; i < REASM_SLOTS; ++i) slots[i].reset();
     }
 
-    const uint8_t* feed_chunk(const uint8_t* pkt, size_t len, uint32_t now_ms, size_t* out_len) {
+    const uint8_t* feed_chunk_filtered(
+        const uint8_t* pkt, size_t len, uint32_t now_ms,
+        const SwarmFilterSlot& cur_flt, const SwarmFilterSlot& prev_flt,
+        bool strict_filter, size_t* out_len
+    ) {
+        uint32_t t0 = now_us();
         if (len <= CHUNK_HEADER_LEN || pkt[0] != 'S' || pkt[1] != 'C') return nullptr;
-        uint16_t gid = get_u16_be(pkt + 2);
+        uint16_t wgid = get_u16_be(pkt + 2);
         uint8_t idx = pkt[4];
         uint8_t total = pkt[5];
         size_t last_len = pkt[6];
         uint8_t ftag = pkt[7];
+        const uint8_t* tag = pkt + 8;
+        const uint8_t* payload = pkt + CHUNK_HEADER_LEN;
         size_t plen = len - CHUNK_HEADER_LEN;
 
         if (total < 2 || total > MAX_CHUNKS || idx >= total || last_len == 0 || last_len > CHUNK_MAX_PAYLOAD) {
@@ -667,72 +804,135 @@ public:
         size_t expected = (static_cast<size_t>(idx + 1) == static_cast<size_t>(total)) ? last_len : CHUNK_MAX_PAYLOAD;
         if (plen != expected) return nullptr;
 
-        if (cap < tlen) {
-            delete[] buf;
-            buf = new (std::nothrow) uint8_t[tlen];
-            if (!buf) { cap = 0; return nullptr; }
-            cap = tlen;
+        // Fast-reject L2 admission gate (~25 us) BEFORE mutating any reassembly slot!
+        const SwarmFilterSlot* matched = nullptr;
+        const SwarmFilterSlot* cands[2] = {&cur_flt, &prev_flt};
+        for (int c = 0; c < 2; ++c) {
+            if (cands[c]->valid && cands[c]->wire_gid == wgid) {
+                uint8_t exp_tag[FILTER_TAG_LEN];
+                compute_filter_tag(cands[c]->key, "BEEKEM-F-SC01", pkt, 8, payload, plen, exp_tag);
+                bool ok = ct_equal_4(exp_tag, tag);
+                wipe(exp_tag, sizeof(exp_tag));
+                if (ok) {
+                    matched = cands[c];
+                    break;
+                }
+            }
         }
-        if (!active || (now_ms - started_ms) > 5000 ||
-            group_id != gid || total_chunks != total ||
-            total_len != tlen || frame_tag != ftag) {
-            active = true;
-            group_id = gid;
-            total_chunks = total;
-            total_len = tlen;
-            frame_tag = ftag;
-            received_mask = 0;
-            started_ms = now_ms;
+        if (!matched) {
+            if (strict_filter) {
+                last_filter_reject_us = now_us() - t0;
+                return nullptr;
+            }
+            matched = &cur_flt;
         }
-        memcpy(buf + offset, pkt + CHUNK_HEADER_LEN, plen);
-        received_mask |= (1ULL << idx);
+
+        // Expire stale slots (>5 s)
+        for (size_t i = 0; i < REASM_SLOTS; ++i) {
+            if (slots[i].active && (now_ms - slots[i].started_ms) > 5000) {
+                slots[i].reset();
+            }
+        }
+
+        // 1. Match existing active slot
+        int chosen = -1;
+        for (size_t i = 0; i < REASM_SLOTS; ++i) {
+            if (slots[i].active &&
+                slots[i].wire_gid == wgid &&
+                slots[i].total_chunks == total &&
+                slots[i].total_len == tlen &&
+                slots[i].frame_tag == ftag) {
+                chosen = static_cast<int>(i);
+                break;
+            }
+        }
+
+        // 2. Otherwise pick an inactive slot or evict LRU slot
+        if (chosen < 0) {
+            for (size_t i = 0; i < REASM_SLOTS; ++i) {
+                if (!slots[i].active) { chosen = static_cast<int>(i); break; }
+            }
+            if (chosen < 0) {
+                chosen = 0;
+                for (size_t i = 1; i < REASM_SLOTS; ++i) {
+                    if ((now_ms - slots[i].last_rx_ms) > (now_ms - slots[chosen].last_rx_ms)) {
+                        chosen = static_cast<int>(i);
+                    }
+                }
+            }
+            Slot& s = slots[chosen];
+            if (s.cap < tlen) {
+                delete[] s.buf;
+                s.buf = new (std::nothrow) uint8_t[tlen];
+                if (!s.buf) { s.cap = 0; s.reset(); return nullptr; }
+                s.cap = tlen;
+            }
+            s.active = true;
+            s.wire_gid = wgid;
+            s.filter_slot = *matched;
+            s.total_chunks = total;
+            s.total_len = tlen;
+            s.frame_tag = ftag;
+            s.received_mask = 0;
+            s.started_ms = now_ms;
+        }
+
+        Slot& s = slots[chosen];
+        s.last_rx_ms = now_ms;
+        memcpy(s.buf + offset, payload, plen);
+        s.received_mask |= (1ULL << idx);
         uint64_t full_mask = (total == 64) ? ~0ULL : ((1ULL << total) - 1ULL);
-        if (received_mask == full_mask) {
-            *out_len = total_len;
-            active = false;
-            received_mask = 0;
-            return buf;
+        if (s.received_mask == full_mask) {
+            *out_len = s.total_len;
+            s.active = false;
+            s.received_mask = 0;
+            return s.buf;
         }
         return nullptr;
     }
 
-    bool is_incomplete() const { return active && missing_mask() != 0; }
-    uint32_t age_ms(uint32_t now_ms) const { return active ? (now_ms - started_ms) : 0; }
-
-    uint64_t missing_mask() const {
-        if (!active || total_chunks == 0) return 0;
-        uint64_t full_mask = (total_chunks == 64) ? ~0ULL : ((1ULL << total_chunks) - 1ULL);
-        return full_mask & ~received_mask;
+    const Slot* oldest_incomplete_slot(uint32_t now_ms) const {
+        const Slot* best = nullptr;
+        uint32_t best_age = 0;
+        for (size_t i = 0; i < REASM_SLOTS; ++i) {
+            if (slots[i].active && slots[i].missing_mask() != 0) {
+                uint32_t age = now_ms - slots[i].started_ms;
+                if (!best || age >= best_age) {
+                    best = &slots[i];
+                    best_age = age;
+                }
+            }
+        }
+        return best;
     }
 
-    // Build 16-byte BKN1 Selective Chunk-Bitmap NACK for currently missing chunks
-    size_t build_chunk_nack(uint8_t out[NACK_LEN]) const {
-        uint64_t miss = missing_mask();
-        if (!active || miss == 0) return 0;
+    bool is_incomplete() const {
+        for (size_t i = 0; i < REASM_SLOTS; ++i) {
+            if (slots[i].active && slots[i].missing_mask() != 0) return true;
+        }
+        return false;
+    }
+
+    uint32_t age_ms(uint32_t now_ms) const {
+        const Slot* s = oldest_incomplete_slot(now_ms);
+        return s ? (now_ms - s->started_ms) : 0;
+    }
+
+    // Build 20-byte authenticated BKN1 Selective Chunk-Bitmap NACK for the oldest incomplete slot
+    size_t build_chunk_nack(uint32_t now_ms, uint8_t out[NACK_LEN]) const {
+        const Slot* s = oldest_incomplete_slot(now_ms);
+        if (!s || !s->filter_slot.valid) return 0;
+        uint64_t miss = s->missing_mask();
+        if (miss == 0) return 0;
         memcpy(out, "BKN1", 4);
-        put_u16_be(out + 4, group_id);
-        out[6] = frame_tag;
-        out[7] = total_chunks;
+        put_u16_be(out + 4, s->filter_slot.wire_gid);
+        out[6] = s->frame_tag;
+        out[7] = s->total_chunks;
         for (int i = 0; i < 8; ++i) {
             out[8 + i] = static_cast<uint8_t>((miss >> (56 - i * 8)) & 0xFFu);
         }
+        compute_filter_tag(s->filter_slot.key, "BEEKEM-F-BKN1", out, 16, nullptr, 0, out + 16);
         return NACK_LEN;
-    }
-
-    static bool parse_chunk_nack(const uint8_t* wire, size_t len,
-                                 uint16_t* out_gid, uint8_t* out_ftag,
-                                 uint8_t* out_total, uint64_t* out_missing) {
-        if (len != NACK_LEN || memcmp(wire, "BKN1", 4) != 0) return false;
-        uint8_t total = wire[7];
-        if (total < 2 || total > MAX_CHUNKS) return false;
-        uint64_t miss = 0;
-        for (int i = 0; i < 8; ++i) miss = (miss << 8) | wire[8 + i];
-        if (miss == 0) return false;
-        if (out_gid)     *out_gid = get_u16_be(wire + 4);
-        if (out_ftag)    *out_ftag = wire[6];
-        if (out_total)   *out_total = total;
-        if (out_missing) *out_missing = miss;
-        return true;
     }
 };
 
@@ -918,6 +1118,7 @@ struct CausalKeySlot {
     uint8_t            key_id[KEY_ID_LEN] = {};
     uint32_t           lamport = 0;
     uint8_t            key_salt[3] = {};
+    uint16_t           obf_gid = 0;
     SmepAntiReplay     sender_replay[MAX_LEAVES];
 
     void wipe_slot() {
@@ -927,6 +1128,7 @@ struct CausalKeySlot {
         memset(key_id, 0, sizeof(key_id));
         lamport = 0;
         memset(key_salt, 0, sizeof(key_salt));
+        obf_gid = 0;
         for (size_t i = 0; i < MAX_LEAVES; ++i) sender_replay[i].reset();
     }
 };
@@ -1125,6 +1327,14 @@ public:
     bool            has_reunion_key      = false;
     bool            reunion_dirty        = false;
 
+    // Dual-slot rolling L2 admission filter (`wire_gid` + 32-bit `HMAC-SHA256` gate)
+    SwarmFilterSlot cur_filter;
+    SwarmFilterSlot prev_filter;
+    SwarmFilterSlot last_op_tx_filter;
+    bool            has_synced_filter    = false;
+    bool            filter_dirty         = false;
+    mutable uint32_t last_filter_reject_us = 0;
+
     // Zeroizing 32-B Key & Seed Slots (Seed-Only Ephemeral Expansion: 0 B idle mlkem_dk/mldsa_sk in DRAM):
     //   key_ring[0..3]      : 4 Active Causal Root Traffic Keys (dual-key grace + concurrent merges)
     //   ed25519_seed        : Ed25519 Long-Term Leaf Signing Seed (32 B)
@@ -1180,6 +1390,9 @@ public:
         clear_caches();
         clear_mldsa_pks();
         wipe(reunion_auth_key, sizeof(reunion_auth_key));
+        cur_filter.clear();
+        prev_filter.clear();
+        last_op_tx_filter.clear();
     }
     BeeKemLeaf(const BeeKemLeaf&) = delete;
     BeeKemLeaf& operator=(const BeeKemLeaf&) = delete;
@@ -1631,10 +1844,17 @@ public:
         }
         delete[] tmp_ek;
 
+        cur_filter.set_from_root(gid, gen_id, root_secret);
+        prev_filter.clear();
+        last_op_tx_filter = cur_filter;
+        has_synced_filter = !is_joining_outside;
+        filter_dirty = false;
+
         if (!is_joining_outside) {
             uint8_t data_key[32], salt[3];
-            derive_root_traffic_key(gid, gen_id, root_secret, data_key, salt);
-            install_traffic_key(gen_id, 0, data_key, salt, true);
+            uint16_t obf_gid = 0;
+            derive_root_traffic_key(gid, gen_id, root_secret, data_key, salt, &obf_gid);
+            install_traffic_key(gen_id, 0, data_key, salt, obf_gid, true);
             wipe(data_key, sizeof(data_key));
             derive_reunion_key_from_root(gid, gen_id, root_secret, reunion_auth_key);
             has_reunion_key = true;
@@ -2015,9 +2235,21 @@ public:
         }
 
         uint8_t data_key[32], salt[3];
-        derive_root_traffic_key(group_id, op_id, sc->root_secret, data_key, salt);
-        install_traffic_key(op_id, new_lamport, data_key, salt, strict_prune);
+        uint16_t obf_gid = 0;
+        derive_root_traffic_key(group_id, op_id, sc->root_secret, data_key, salt, &obf_gid);
+        install_traffic_key(op_id, new_lamport, data_key, salt, obf_gid, strict_prune);
         wipe(data_key, sizeof(data_key));
+
+        // Save pre-rotation filter key so broadcasting this op uses the exact key receivers hold!
+        last_op_tx_filter = cur_filter;
+        bool mem_changed = (add_revoked_mask != 0) || is_join;
+        if (mem_changed && (eff_abs != 0 || root_is_conflicted())) {
+            filter_dirty = true;
+        } else if (eff_abs == 0 && !root_is_conflicted() &&
+                   (mem_changed || (is_merge && filter_dirty) || !has_synced_filter)) {
+            rotate_filter_from_root(op_id, sc->root_secret);
+            filter_dirty = false;
+        }
 
         if (mode_is_dual_tier(mode)) {
             if (add_revoked_mask != 0 && eff_abs != 0) {
@@ -2172,15 +2404,49 @@ public:
     }
 
     // ------------------------------------------------------------------------
-    // SIGNED BKB1 BEACON & BKQ1 SYNC REQUEST (1 SINGLE ESP-NOW FRAME!)
+    // ROLLING WIRE_GID & 32-BIT FAST-REJECT L2 ADMISSION FILTER
+    // ------------------------------------------------------------------------
+    void rotate_filter_from_root(const uint8_t op_id[OP_ID_LEN], const uint8_t root_secret[32]) {
+        prev_filter = cur_filter;
+        cur_filter.set_from_root(group_id, op_id, root_secret);
+        has_synced_filter = true;
+    }
+
+    bool match_filter_tag(uint16_t wgid, const char domain13[14],
+                          const uint8_t* p1, size_t l1,
+                          const uint8_t* p2, size_t l2,
+                          const uint8_t tag[FILTER_TAG_LEN],
+                          SwarmFilterSlot* out_matched = nullptr) const {
+        const SwarmFilterSlot* cands[2] = {&cur_filter, &prev_filter};
+        for (int c = 0; c < 2; ++c) {
+            if (cands[c]->valid && cands[c]->wire_gid == wgid) {
+                uint8_t exp_tag[FILTER_TAG_LEN];
+                compute_filter_tag(cands[c]->key, domain13, p1, l1, p2, l2, exp_tag);
+                bool ok = ct_equal_4(exp_tag, tag);
+                wipe(exp_tag, sizeof(exp_tag));
+                if (ok) {
+                    if (out_matched) *out_matched = *cands[c];
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool strict_l2_filter_enabled() const {
+        return has_synced_filter || ((revoked_mask & (1u << leaf_idx)) != 0);
+    }
+
+    // ------------------------------------------------------------------------
+    // SIGNED BKB1 BEACON, BKQ1 SYNC REQUEST & BKN1 NACK (AUTHENTICATED L2 GATE)
     // ------------------------------------------------------------------------
     size_t create_beacon(uint16_t active_mask, uint8_t out_pkt[250]) {
-        if (!initialized || num_heads == 0) return 0;
+        if (!initialized || num_heads == 0 || !cur_filter.valid) return 0;
         uint32_t t0 = now_us();
         size_t body_len = 16 + num_heads * OP_ID_LEN;
-        if (body_len + 64 > 250) return 0;
+        if (body_len + 64 + FILTER_TAG_LEN > 250) return 0;
         memcpy(out_pkt, "BKB1", 4);
-        put_u16_be(out_pkt + 4, group_id);
+        put_u16_be(out_pkt + 4, cur_filter.wire_gid);
         out_pkt[6] = static_cast<uint8_t>(leaf_idx);
         out_pkt[7] = num_heads;
         put_u32_be(out_pkt + 8, lamport);
@@ -2194,25 +2460,34 @@ public:
         sha256_two(reinterpret_cast<const uint8_t*>("BEEKEM-BEACON-V1"), 16, out_pkt, body_len, dig);
         Ed25519::sign(out_pkt + body_len, ed_seed, leaf_ed_pks[leaf_idx], dig, 32);
         wipe(ed_seed, sizeof(ed_seed));
+        compute_filter_tag(cur_filter.key, "BEEKEM-F-BKB1", out_pkt, body_len + 64, nullptr, 0,
+                           out_pkt + body_len + 64);
         last_beacon_us = now_us() - t0;
-        return body_len + 64;
+        return body_len + 64 + FILTER_TAG_LEN;
     }
 
-    // Verify BKB1 beacon and output any unknown head OpIds (returns true if valid signature)
+    // Verify BKB1 beacon: fast-reject via rolling wire_gid + 32-bit HMAC (~25 us) BEFORE Ed25519 (~96 ms)!
     bool process_beacon(
         const uint8_t* wire, size_t len,
         uint8_t* out_sender, uint32_t* out_lamport, uint16_t* out_active_mask, uint16_t* out_revoked_mask,
         uint8_t out_unknown_heads[MAX_PARENTS][OP_ID_LEN], uint8_t* out_unknown_cnt
     ) const {
-        if (!initialized || len < 16 + 64 || memcmp(wire, "BKB1", 4) != 0) return false;
-        uint16_t gid = get_u16_be(wire + 4);
+        uint32_t t0 = now_us();
+        if (!initialized || len < 16 + 64 + FILTER_TAG_LEN || memcmp(wire, "BKB1", 4) != 0) return false;
+        uint16_t wgid = get_u16_be(wire + 4);
         uint8_t sender = wire[6];
         uint8_t n_h = wire[7];
-        if (gid != group_id || sender >= num_leaves || ((revoked_mask & (1u << sender)) != 0) ||
-            n_h == 0 || n_h > MAX_PARENTS || len != 16 + n_h * OP_ID_LEN + 64) {
+        if (sender >= num_leaves || ((revoked_mask & (1u << sender)) != 0) ||
+            n_h == 0 || n_h > MAX_PARENTS || len != 16 + n_h * OP_ID_LEN + 64 + FILTER_TAG_LEN) {
+            last_filter_reject_us = now_us() - t0;
             return false;
         }
-        size_t body_len = len - 64;
+        size_t signed_len = len - FILTER_TAG_LEN;
+        if (!match_filter_tag(wgid, "BEEKEM-F-BKB1", wire, signed_len, nullptr, 0, wire + signed_len)) {
+            last_filter_reject_us = now_us() - t0;
+            return false;
+        }
+        size_t body_len = signed_len - 64;
         uint8_t dig[32];
         sha256_two(reinterpret_cast<const uint8_t*>("BEEKEM-BEACON-V1"), 16, wire, body_len, dig);
         if (!Ed25519::verify(wire + body_len, leaf_ed_pks[sender], dig, 32)) return false;
@@ -2233,18 +2508,66 @@ public:
     }
 
     size_t build_sync_request(const uint8_t wanted_op_id[OP_ID_LEN], uint8_t out[SYNC_REQ_LEN]) const {
+        if (!cur_filter.valid) return 0;
         memcpy(out, "BKQ1", 4);
-        put_u16_be(out + 4, group_id);
+        put_u16_be(out + 4, cur_filter.wire_gid);
         out[6] = static_cast<uint8_t>(leaf_idx);
         out[7] = 0;
         memcpy(out + 8, wanted_op_id, OP_ID_LEN);
+        compute_filter_tag(cur_filter.key, "BEEKEM-F-BKQ1", out, 24, nullptr, 0, out + 24);
         return SYNC_REQ_LEN;
+    }
+
+    bool verify_sync_request(const uint8_t* wire, size_t len,
+                             SwarmFilterSlot* out_matched, uint8_t* out_req_leaf,
+                             uint8_t out_wanted[OP_ID_LEN]) const {
+        uint32_t t0 = now_us();
+        if (!initialized || len != SYNC_REQ_LEN || memcmp(wire, "BKQ1", 4) != 0) return false;
+        uint16_t wgid = get_u16_be(wire + 4);
+        uint8_t req_leaf = wire[6];
+        if (req_leaf >= num_leaves || ((revoked_mask & (1u << req_leaf)) != 0)) {
+            last_filter_reject_us = now_us() - t0;
+            return false;
+        }
+        if (!match_filter_tag(wgid, "BEEKEM-F-BKQ1", wire, 24, nullptr, 0, wire + 24, out_matched)) {
+            last_filter_reject_us = now_us() - t0;
+            return false;
+        }
+        if (out_req_leaf) *out_req_leaf = req_leaf;
+        if (out_wanted) memcpy(out_wanted, wire + 8, OP_ID_LEN);
+        return true;
+    }
+
+    bool verify_chunk_nack(const uint8_t* wire, size_t len,
+                           SwarmFilterSlot* out_matched, uint8_t* out_ftag,
+                           uint8_t* out_total, uint64_t* out_missing) const {
+        uint32_t t0 = now_us();
+        if (!initialized || len != NACK_LEN || memcmp(wire, "BKN1", 4) != 0) return false;
+        uint16_t wgid = get_u16_be(wire + 4);
+        uint8_t total = wire[7];
+        if (total < 2 || total > MAX_CHUNKS) return false;
+        uint64_t miss = 0;
+        for (int i = 0; i < 8; ++i) miss = (miss << 8) | wire[8 + i];
+        if (miss == 0) return false;
+        if (!match_filter_tag(wgid, "BEEKEM-F-BKN1", wire, 16, nullptr, 0, wire + 16, out_matched)) {
+            last_filter_reject_us = now_us() - t0;
+            return false;
+        }
+        if (out_ftag)    *out_ftag = wire[6];
+        if (out_total)   *out_total = total;
+        if (out_missing) *out_missing = miss;
+        return true;
     }
 
     void wipe_group_state() {
         in_group = false;
         has_reunion_key = false;
         wipe(reunion_auth_key, sizeof(reunion_auth_key));
+        has_synced_filter = false;
+        filter_dirty = false;
+        cur_filter.clear();
+        prev_filter.clear();
+        last_op_tx_filter.clear();
         for (size_t i = 0; i < MAX_ACTIVE_KEYS; ++i) key_ring[i].wipe_slot();
         for (size_t i = 0; i < MAX_DEPTH; ++i) level_secrets[i].clear();
     }
@@ -2265,7 +2588,7 @@ public:
         uint8_t sender = static_cast<uint8_t>(leaf_idx);
 
         uint8_t gh[BK_GROUP_HDR_LEN];
-        put_u16_be(gh, group_id);
+        put_u16_be(gh, slot->obf_gid);
         memcpy(gh + 2, slot->key_id, KEY_ID_LEN);
         gh[6] = static_cast<uint8_t>(cipher_suite) & 0x03;
         gh[7] = sender;
@@ -2336,14 +2659,14 @@ public:
         if (calc_crc != exp_crc) return DEC_REJECTED;
 
         const uint8_t* gh = wire + 10;
-        uint16_t gid = get_u16_be(gh);
+        uint16_t gid_wire = get_u16_be(gh);
         const uint8_t* kid = gh + 2;
         uint8_t pkt_cipher = gh[6] & 0x03;
         uint8_t sender = gh[7];
         uint64_t counter = 0;
         for (int i = 0; i < 8; ++i) counter = (counter << 8) | gh[8 + i];
 
-        if (gid != group_id || sender >= num_leaves || pkt_cipher != static_cast<uint8_t>(cipher_suite)) {
+        if (sender >= num_leaves || pkt_cipher != static_cast<uint8_t>(cipher_suite)) {
             return DEC_REJECTED;
         }
         if ((revoked_mask & (1u << sender)) != 0) return DEC_REJECTED;
@@ -2352,6 +2675,7 @@ public:
 
         CausalKeySlot* slot = find_key_slot_by_kid(kid);
         if (!slot) return DEC_UNKNOWN_KEY;
+        if (gid_wire != slot->obf_gid) return DEC_REJECTED;
         if (!slot->sender_replay[sender].check(counter)) return DEC_REJECTED;
 
         uint8_t aad[6 + BK_GROUP_HDR_LEN];
@@ -2412,7 +2736,8 @@ private:
     }
 
     void install_traffic_key(const uint8_t op_id[OP_ID_LEN], uint32_t op_lamport,
-                             const uint8_t data_key[32], const uint8_t salt[3], bool wipe_others) {
+                             const uint8_t data_key[32], const uint8_t salt[3],
+                             uint16_t obf_gid, bool wipe_others) {
         if (wipe_others) {
             for (size_t i = 0; i < MAX_ACTIVE_KEYS; ++i) key_ring[i].wipe_slot();
         }
@@ -2440,6 +2765,7 @@ private:
         memcpy(key_ring[chosen].key_id, op_id, KEY_ID_LEN);
         key_ring[chosen].lamport = op_lamport;
         memcpy(key_ring[chosen].key_salt, salt, 3);
+        key_ring[chosen].obf_gid = obf_gid;
         key_ring[chosen].key.set(data_key);
 
         memcpy(active_tx_op_id, op_id, OP_ID_LEN);
@@ -2755,7 +3081,16 @@ private:
                 level_secrets[new_anc_lvl[i]].push_secret(new_anc_node[i], op_id, new_anc_seed[i], strict_prune);
             }
             uint8_t data_key[32], salt[3];
-            derive_root_traffic_key(group_id, op_id, derived_root, data_key, salt);
+            uint16_t obf_gid = 0;
+            derive_root_traffic_key(group_id, op_id, derived_root, data_key, salt, &obf_gid);
+            bool is_merge_op = (n_parents > 1) || ((op_flags & OP_FLAG_MERGE) != 0);
+            if (membership_changed && (active_absent != 0 || root_is_conflicted())) {
+                filter_dirty = true;
+            } else if (active_absent == 0 && !root_is_conflicted() &&
+                       (membership_changed || (is_merge_op && filter_dirty) || !has_synced_filter)) {
+                rotate_filter_from_root(op_id, derived_root);
+                filter_dirty = false;
+            }
             if (mode_is_dual_tier(mode)) {
                 if (newly_revoked && (active_absent != 0 || root_is_conflicted())) {
                     has_reunion_key = false;
@@ -2769,14 +3104,17 @@ private:
                     reunion_dirty = false;
                 }
             }
-            install_traffic_key(op_id, op_lamp, data_key, salt, strict_prune);
+            install_traffic_key(op_id, op_lamp, data_key, salt, obf_gid, strict_prune);
             wipe(data_key, sizeof(data_key));
-        } else if (mode_is_dual_tier(mode) && membership_changed) {
-            if (eff_rev != prev_rev) {
-                has_reunion_key = false;
-                wipe(reunion_auth_key, sizeof(reunion_auth_key));
+        } else if (membership_changed) {
+            filter_dirty = true;
+            if (mode_is_dual_tier(mode)) {
+                if (eff_rev != prev_rev) {
+                    has_reunion_key = false;
+                    wipe(reunion_auth_key, sizeof(reunion_auth_key));
+                }
+                reunion_dirty = true;
             }
-            reunion_dirty = true;
         }
         wipe(derived_root, sizeof(derived_root));
         wipe(new_anc_seed, sizeof(new_anc_seed));

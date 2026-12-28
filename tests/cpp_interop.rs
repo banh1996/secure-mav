@@ -7,8 +7,8 @@ use sec_mavlink::{
     crypto::{
         aead::{AeadEngine, CipherSuite},
         beekem::{
-            cipher_to_u8, create_test_beekem_swarm, packetize_beekem, ApplyOpOutcome,
-            BeeKemDecryptStatus, BeeKemMode,
+            cipher_to_u8, create_test_beekem_swarm, packetize_beekem_filtered, ApplyOpOutcome,
+            BeeKemDecryptStatus, BeeKemMember, BeeKemMode, NACK_LEN,
         },
     },
     layer2_3::SecL2L3Frame,
@@ -61,8 +61,9 @@ impl Peer {
         line.trim().to_string()
     }
 
-    fn send_op_chunked(&mut self, op_wire: &[u8]) -> String {
-        let chunks = packetize_beekem(op_wire);
+    fn send_op_chunked(&mut self, swarm: &[BeeKemMember], op_wire: &[u8]) -> String {
+        let author = op_wire[6] as usize;
+        let chunks = swarm[author].packetize_op(op_wire);
         assert!(chunks.iter().all(|c| c.len() <= 250));
         for ch in &chunks[..chunks.len() - 1] {
             assert_eq!(self.ask("BK_OP_CHUNK", ch), "MORE");
@@ -113,7 +114,7 @@ fn cpp_beekem_2way_split_backward_secrecy_and_cpp_initiated_merge() {
             swarm[i].process_op(&op_a1).unwrap();
         }
         assert_eq!(
-            peer.send_op_chunked(&op_a1),
+            peer.send_op_chunked(&swarm, &op_a1),
             format!("DECRYPTED {}", hex(&swarm[cpp_leaf].tree_hash()))
         );
 
@@ -151,7 +152,7 @@ fn cpp_beekem_2way_split_backward_secrecy_and_cpp_initiated_merge() {
         }
         // C++ receives op_b1 -> NO_KEY (strict Cross-Partition Backward Secrecy!) + exact tree_hash!
         assert_eq!(
-            peer.send_op_chunked(&op_b1),
+            peer.send_op_chunked(&swarm, &op_b1),
             format!("NO_KEY {}", hex(&swarm[cpp_leaf].tree_hash()))
         );
         // C++ STILL cannot decrypt Partition B's pre-merge message!
@@ -161,7 +162,7 @@ fn cpp_beekem_2way_split_backward_secrecy_and_cpp_initiated_merge() {
         let mut req = vec![0u8, 0, 0, 0];
         req.extend_from_slice(&[0x5Au8; 32]);
         let cpp_merge_op = unhex(&peer.ask("BK_CREATE_UPDATE", &req));
-        assert!(packetize_beekem(&cpp_merge_op).len() <= 2);
+        assert!(packetize_beekem_filtered(&cpp_merge_op, &swarm[0].current_filter()).len() <= 2);
 
         // ALL 7 Rust UAVs (in BOTH Partition A and Partition B!) verify & decrypt C++'s merge op!
         for i in 0..8 {
@@ -221,7 +222,7 @@ fn cpp_beekem_3way_split_out_of_order_and_crdt_revocation() {
     let (id3, op3) = swarm[4].create_update(mask_of(&[0, 1, 2, 3]), 0).unwrap();
 
     swarm[3].process_op(&op2).unwrap();
-    assert_eq!(peer.send_op_chunked(&op2), format!("DECRYPTED {}", hex(&swarm[3].tree_hash())));
+    assert_eq!(peer.send_op_chunked(&swarm, &op2), format!("DECRYPTED {}", hex(&swarm[3].tree_hash())));
 
     // Now simulate out-of-order delivery: #5 in Partition 3 produces op3_b AFTER op3,
     // and C++ Leaf #3 receives op3_b BEFORE op3!
@@ -229,12 +230,12 @@ fn cpp_beekem_3way_split_out_of_order_and_crdt_revocation() {
     let (_, op3_b) = swarm[5].create_update(mask_of(&[0, 1, 2, 3]), 0).unwrap();
 
     // C++ buffers op3_b and reports MISSING id3!
-    assert_eq!(peer.send_op_chunked(&op3_b), format!("MISSING {}", hex(&id3)));
+    assert_eq!(peer.send_op_chunked(&swarm, &op3_b), format!("MISSING {}", hex(&id3)));
 
     // Delivering op3 auto-drains op3_b on C++!
     swarm[3].process_op(&op3).unwrap();
     swarm[3].process_op(&op3_b).unwrap();
-    let _ = peer.send_op_chunked(&op3);
+    let _ = peer.send_op_chunked(&swarm, &op3);
     let st = peer.ask("BK_STATE", &[0]);
     assert_eq!(st.split_whitespace().last().unwrap(), hex(&swarm[3].tree_hash()));
 
@@ -246,9 +247,9 @@ fn cpp_beekem_3way_split_out_of_order_and_crdt_revocation() {
 
     swarm[3].process_op(&op1).unwrap();
     swarm[3].process_op(&op_m3).unwrap();
-    let _ = peer.send_op_chunked(&op1);
+    let _ = peer.send_op_chunked(&swarm, &op1);
     assert_eq!(
-        peer.send_op_chunked(&op_m3),
+        peer.send_op_chunked(&swarm, &op_m3),
         format!("DECRYPTED {}", hex(&swarm[3].tree_hash()))
     );
 
@@ -261,7 +262,7 @@ fn cpp_beekem_3way_split_out_of_order_and_crdt_revocation() {
 
     // Finally, permanent CRDT revocation of C++ Leaf #3 -> C++ zeroizes group key slots & drops out!
     let (_, op_rev3) = swarm[0].create_update(0, 1u16 << 3).unwrap();
-    assert_eq!(peer.send_op_chunked(&op_rev3), "REVOKED_SELF");
+    assert_eq!(peer.send_op_chunked(&swarm, &op_rev3), "REVOKED_SELF");
     let st_rev = peer.ask("BK_STATE", &[0]);
     assert_eq!(st_rev.split_whitespace().next().unwrap(), "0"); // in_group == 0
 }
@@ -286,7 +287,7 @@ fn cpp_beekem_scaling_4_8_16_and_l2_l3_envelope() {
         let (_, op1) = swarm[0].create_update(0, 0).unwrap();
         swarm[cpp_leaf].process_op(&op1).unwrap();
         assert_eq!(
-            peer.send_op_chunked(&op1),
+            peer.send_op_chunked(&swarm, &op1),
             format!("DECRYPTED {}", hex(&swarm[cpp_leaf].tree_hash()))
         );
     }
@@ -353,7 +354,7 @@ fn cpp_pq_beekem_2way_split_backward_secrecy_zero_idle_dk_and_cpp_merge() {
             swarm[i].process_op(&op_a1).unwrap();
         }
         assert_eq!(
-            peer.send_op_chunked(&op_a1),
+            peer.send_op_chunked(&swarm, &op_a1),
             format!("DECRYPTED {}", hex(&swarm[cpp_leaf].tree_hash()))
         );
 
@@ -377,7 +378,7 @@ fn cpp_pq_beekem_2way_split_backward_secrecy_zero_idle_dk_and_cpp_merge() {
             swarm[i].process_op(&op_a1).unwrap();
         }
         assert_eq!(
-            peer.send_op_chunked(&op_b1),
+            peer.send_op_chunked(&swarm, &op_b1),
             format!("NO_KEY {}", hex(&swarm[cpp_leaf].tree_hash()))
         );
 
@@ -396,7 +397,7 @@ fn cpp_pq_beekem_2way_split_backward_secrecy_zero_idle_dk_and_cpp_merge() {
         req.extend_from_slice(&[0xA5u8; 32]);
         let cpp_pq_merge = unhex(&peer.ask("BK_CREATE_UPDATE", &req));
         assert_eq!(cpp_pq_merge.len(), 5098);
-        assert_eq!(packetize_beekem(&cpp_pq_merge).len(), 22);
+        assert_eq!(packetize_beekem_filtered(&cpp_pq_merge, &swarm[0].current_filter()).len(), 22);
 
         for i in 0..8 {
             if i == cpp_leaf {
@@ -451,9 +452,9 @@ fn cpp_pq_beekem_interleaved_conflict_heap_reclaim_and_scaling_4_8_16() {
     let th_after_e = swarm[2].tree_hash();
     swarm[2].process_op(&op_o).unwrap();
 
-    assert_eq!(peer.send_op_chunked(&op_e), format!("DECRYPTED {}", hex(&th_after_e)));
+    assert_eq!(peer.send_op_chunked(&swarm, &op_e), format!("DECRYPTED {}", hex(&th_after_e)));
     assert_eq!(
-        peer.send_op_chunked(&op_o),
+        peer.send_op_chunked(&swarm, &op_o),
         format!("NO_KEY {}", hex(&swarm[2].tree_hash()))
     );
     let mem_conf: Vec<usize> = peer
@@ -466,7 +467,7 @@ fn cpp_pq_beekem_interleaved_conflict_heap_reclaim_and_scaling_4_8_16() {
     let (_, op_m) = swarm[0].create_update(0, 0).unwrap();
     swarm[2].process_op(&op_m).unwrap();
     assert_eq!(
-        peer.send_op_chunked(&op_m),
+        peer.send_op_chunked(&swarm, &op_m),
         format!("DECRYPTED {}", hex(&swarm[2].tree_hash()))
     );
     let mem_reclaimed: Vec<usize> = peer
@@ -503,7 +504,7 @@ fn cpp_pq_beekem_interleaved_conflict_heap_reclaim_and_scaling_4_8_16() {
         let (_, op1) = sw[0].create_update(0, 0).unwrap();
         sw[cpp_leaf].process_op(&op1).unwrap();
         assert_eq!(
-            p.send_op_chunked(&op1),
+            p.send_op_chunked(&sw, &op1),
             format!("DECRYPTED {}", hex(&sw[cpp_leaf].tree_hash()))
         );
     }
@@ -556,7 +557,7 @@ fn cpp_pq_dual_tier_hmac_split_merge_mldsa_leave_and_bkn1_nack() {
         swarm[i].process_op(&op_b).unwrap();
     }
     assert_eq!(
-        peer.send_op_chunked(&op_a),
+        peer.send_op_chunked(&swarm, &op_a),
         format!("DECRYPTED {}", hex(&swarm[cpp_leaf].tree_hash()))
     );
     for i in [0, 1, 2, 3] {
@@ -566,7 +567,7 @@ fn cpp_pq_dual_tier_hmac_split_merge_mldsa_leave_and_bkn1_nack() {
         swarm[i].process_op(&op_a).unwrap();
     }
     assert_eq!(
-        peer.send_op_chunked(&op_b),
+        peer.send_op_chunked(&swarm, &op_b),
         format!("NO_KEY {}", hex(&swarm[cpp_leaf].tree_hash()))
     );
 
@@ -577,7 +578,7 @@ fn cpp_pq_dual_tier_hmac_split_merge_mldsa_leave_and_bkn1_nack() {
     let pm = parse_op(&cpp_t1_merge).unwrap();
     assert_ne!(pm.op_flags & OP_FLAG_AUTH_PQ_HMAC, 0);
     assert_eq!(cpp_t1_merge.len(), 5098 + 32);
-    assert_eq!(packetize_beekem(&cpp_t1_merge).len(), 22);
+    assert_eq!(packetize_beekem_filtered(&cpp_t1_merge, &swarm[0].current_filter()).len(), 22);
     for i in 0..n {
         if i == cpp_leaf {
             continue;
@@ -589,24 +590,41 @@ fn cpp_pq_dual_tier_hmac_split_merge_mldsa_leave_and_bkn1_nack() {
         hex(&swarm[0].tree_hash())
     );
 
-    // 2. Rust authors Tier-2 ML-DSA-44 Leave/Ban of #7 -> drop 5/35 chunks to test C++ BKN1 NACK!
+    // 2. Rust authors Tier-2 ML-DSA-44 Leave/Ban of #7 -> drop 5/35 chunks + inject forged colliding-wire_gid chunks!
     let (_, op_ban7) = swarm[0].create_update(0, 1u16 << 7).unwrap();
     assert_ne!(parse_op(&op_ban7).unwrap().op_flags & OP_FLAG_AUTH_MLDSA, 0);
-    let chunks = packetize_beekem(&op_ban7);
+    let chunks = swarm[0].packetize_op(&op_ban7);
     let dropped = [0usize, 7, 14, 21, chunks.len() - 1];
+    // Forged chunk carrying identical wire_gid but wrong HMAC tag MUST be fast-rejected on C++ without resetting!
+    let mut forged_chunk = chunks[1].clone();
+    forged_chunk[8] ^= 0xFF; // corrupt 32-bit filter_tag
     for (idx, ch) in chunks.iter().enumerate() {
         if dropped.contains(&idx) {
             continue;
         }
         assert_eq!(peer.ask("BK_OP_CHUNK", ch), "MORE");
+        if idx == 3 {
+            assert_eq!(peer.ask("BK_OP_CHUNK", &forged_chunk), "MORE");
+        }
     }
-    // C++ emits exact 16-B BKN1 Selective Chunk NACK -> Rust retransmits ONLY the 5 missing chunks!
+    // Foreign colliding-wire_gid BKB1 beacon MUST be fast-rejected on C++!
+    let mut forged_beacon = swarm[1].create_beacon(0x00FF);
+    let bl = forged_beacon.len();
+    forged_beacon[bl - 1] ^= 0x55;
+    assert_eq!(peer.ask("BK_VERIFY_BEACON", &forged_beacon), "REJECT");
+
+    // C++ emits exact 20-B authenticated BKN1 Selective Chunk NACK -> Rust verifies via prev_filter & resends ONLY 5 chunks!
     let nack = unhex(&peer.ask("BK_BUILD_NACK", &[0]));
-    assert_eq!(nack.len(), 16);
-    let (ngid, ftag, total, miss_mask) = BeeKemReassembler::parse_chunk_nack(&nack).unwrap();
-    assert_eq!(ngid, gid);
+    assert_eq!(nack.len(), NACK_LEN);
+    let (matched_flt, ftag, total, miss_mask) = swarm[0].verify_chunk_nack(&nack).unwrap();
     assert_eq!(miss_mask.count_ones() as usize, dropped.len());
-    let resent = BeeKemReassembler::select_missing_chunks(&op_ban7, ftag, total, miss_mask);
+    let resent = BeeKemReassembler::select_missing_chunks_filtered(
+        &op_ban7,
+        &matched_flt,
+        ftag,
+        total,
+        miss_mask,
+    );
     assert_eq!(resent.len(), dropped.len());
 
     for i in 1..n {
@@ -711,9 +729,9 @@ fn cpp_pq_dual_tier_dynamic_join_and_post_change_merge() {
     swarm[4].process_op(&op_join4).unwrap();
 
     // Feed op_a1 (NO_KEY -> pre-join backward secrecy!) then op_join4 (DECRYPTED -> #4 enters A!)
-    assert_eq!(peer4.send_op_chunked(&op_a1), format!("NO_KEY {}", hex(&th_after_a1)));
+    assert_eq!(peer4.send_op_chunked(&swarm, &op_a1), format!("NO_KEY {}", hex(&th_after_a1)));
     assert_eq!(
-        peer4.send_op_chunked(&op_join4),
+        peer4.send_op_chunked(&swarm, &op_join4),
         format!("DECRYPTED {}", hex(&swarm[4].tree_hash()))
     );
     assert_eq!(peer4.ask("BK_RX", &pre_a), "UNKNOWN_KEY");
@@ -739,9 +757,9 @@ fn cpp_pq_dual_tier_dynamic_join_and_post_change_merge() {
         swarm[i].process_op(&op_a1).unwrap();
         swarm[i].process_op(&op_join4).unwrap();
     }
-    assert!(peer4.send_op_chunked(&op_b1).starts_with("NO_KEY "));
+    assert!(peer4.send_op_chunked(&swarm, &op_b1).starts_with("NO_KEY "));
     assert_eq!(
-        peer4.send_op_chunked(&op_join5),
+        peer4.send_op_chunked(&swarm, &op_join5),
         format!("NO_KEY {}", hex(&swarm[4].tree_hash()))
     );
 
@@ -752,7 +770,7 @@ fn cpp_pq_dual_tier_dynamic_join_and_post_change_merge() {
         swarm[i].process_op(&op_merge6).unwrap();
     }
     assert_eq!(
-        peer4.send_op_chunked(&op_merge6),
+        peer4.send_op_chunked(&swarm, &op_merge6),
         format!("DECRYPTED {}", hex(&swarm[0].tree_hash()))
     );
 

@@ -38,12 +38,12 @@
 <rect x="203" y="82" width="100" height="46" rx="4" fill="#F1F5F9" stroke="#64748B" stroke-width="1.3"/>
 <text x="253.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">Outer ID</text>
 <text x="253.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">0x00FE00 (3 B)</text>
-<rect x="304" y="82" width="48" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
-<text x="328.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">gid</text>
-<text x="328.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">2 B*</text>
-<rect x="353" y="82" width="114" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
-<text x="410.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">key_id</text>
-<text x="410.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">OpId[0..4] (4 B*)</text>
+<rect x="304" y="82" width="54" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="331.0" y="101" text-anchor="middle" class="lbl" style="font-size:10.5px">obf_gid</text>
+<text x="331.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.5px">2 B*</text>
+<rect x="359" y="82" width="108" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="413.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">key_id</text>
+<text x="413.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">OpId[0..4] (4 B*)</text>
 <rect x="468" y="82" width="40" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
 <text x="488.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">f|c</text>
 <text x="488.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">1 B*</text>
@@ -63,7 +63,7 @@
 <text x="969.0" y="101" text-anchor="middle" class="lbl" style="font-size:11px">CRC</text>
 <text x="969.0" y="118" text-anchor="middle" class="tiny" style="font-size:9.8px">2 B</text>
 <text x="36" y="148" text-anchor="start" class="sm" style="fill:#1B365D;font-weight:600">*22-B AAD = STX(1) || INC..COMPID(5) || H_BK(16 B)  (LEN &amp; Outer ID excluded)  |  96-bit Nonce = KeySalt(3) || leaf(1) || C(8)</text>
-<text x="36" y="166" text-anchor="start" class="tiny" >Outer MAVLink v2 header = 10 B; H_BK = 16 B; Ciphertext = N + 3 B; AEAD Tag = 16 B; CRC-16 = 2 B  -&gt;  Total = N + 47 B</text>
+<text x="36" y="166" text-anchor="start" class="tiny" >obf_gid = gid XOR HKDF(PRK, "BEEKEM-GIDM1")[0..2] (0 B extra; hides static group_id)  |  Total = N + 47 B</text>
 <rect x="20" y="192" width="1000" height="150" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
 <text x="36" y="214" text-anchor="start" class="sub" >(b) Risk-Adaptive Dual-Tier BKO1 Control Frame  (op_id = SHA-256("BEEKEM-OPID-V1" || BKO1_body)[0..16])</text>
 <rect x="36" y="228" width="132" height="46" rx="4" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.3"/>
@@ -95,48 +95,54 @@
 <rect x="863" y="276" width="152" height="48" rx="5" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.5"/>
 <text x="939" y="295" text-anchor="middle" class="lbl" style="fill:#B91C1C;font-size:11.5px">Tier 2: ML-DSA-44</text>
 <text x="939" y="311" text-anchor="middle" class="tiny" >+2,420 B (FIPS 204)</text>
-<text x="36" y="300" text-anchor="start" class="sm" style="fill:#0F766E;font-weight:600">Tier 1 (Routine Update / Split / Normal Merge):  4,308 B (18 ch) Split  |  5,130 B (22 ch) Merge  [Ed25519 + 32-B HMAC(reunion_auth_key)]</text>
-<text x="36" y="320" text-anchor="start" class="sm" style="fill:#B91C1C;font-weight:600">Tier 2 (Leave/Ban, Join, Post-Change Merge):  8,308 B (35 ch) Leave  |  8,873 B (37 ch, n_cts=2) Join  [Ed25519 + 2,420-B ML-DSA-44]</text>
+<text x="36" y="300" text-anchor="start" class="sm" style="fill:#0F766E;font-weight:600">Tier 1 (Routine Update / Split / Normal Merge):  4,308 B (19 ch) Split  |  5,130 B (22 ch) Merge  [Ed25519 + 32-B HMAC(reunion_auth_key)]</text>
+<text x="36" y="320" text-anchor="start" class="sm" style="fill:#B91C1C;font-weight:600">Tier 2 (Leave/Ban, Join, Post-Change Merge):  8,308 B (35 ch) Leave  |  8,873 B (38 ch, n_cts=2) Join  [Ed25519 + 2,420-B ML-DSA-44]</text>
 <rect x="20" y="356" width="488" height="124" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-<text x="36" y="378" text-anchor="start" class="sub" >(c) 8-B "SC" Broadcast Chunk  (&lt;= 250 B ESP-NOW MTU)</text>
-<rect x="36" y="392" width="48" height="46" rx="4" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.3"/>
-<text x="60.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">"SC"</text>
-<text x="60.0" y="427" text-anchor="middle" class="tiny" >2 B</text>
-<rect x="85" y="392" width="48" height="46" rx="4" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.3"/>
-<text x="109.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">gid</text>
-<text x="109.0" y="427" text-anchor="middle" class="tiny" >2 B</text>
-<rect x="134" y="392" width="42" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
-<text x="155.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">idx</text>
-<text x="155.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
-<rect x="177" y="392" width="42" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
-<text x="198.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">tot</text>
-<text x="198.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
-<rect x="220" y="392" width="42" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
-<text x="241.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">last</text>
-<text x="241.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
-<rect x="263" y="392" width="42" height="46" rx="4" fill="#F3E8FF" stroke="#6D28D9" stroke-width="1.3"/>
-<text x="284.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">tag</text>
-<text x="284.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
-<rect x="306" y="392" width="186" height="46" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.3"/>
-<text x="399.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">Fragment Payload</text>
-<text x="399.0" y="427" text-anchor="middle" class="tiny" >&lt;= 242 B (&lt;= 64 ch = 15,488 B)</text>
-<text x="36" y="460" text-anchor="start" class="sm" >8-bit FNV-1a frame_tag filters cross-frame splicing; 64-bit received_mask</text>
+<text x="36" y="378" text-anchor="start" class="sub" >(c) 12-B Authenticated "SC" Chunk  (&lt;= 250 B ESP-NOW MTU)</text>
+<rect x="36" y="392" width="42" height="46" rx="4" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.3"/>
+<text x="57.0" y="411" text-anchor="middle" class="lbl" style="font-size:10.5px">"SC"</text>
+<text x="57.0" y="427" text-anchor="middle" class="tiny" >2 B</text>
+<rect x="79" y="392" width="46" height="46" rx="4" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.3"/>
+<text x="102.0" y="411" text-anchor="middle" class="lbl" style="font-size:10.5px">wgid</text>
+<text x="102.0" y="427" text-anchor="middle" class="tiny" >2 B</text>
+<rect x="126" y="392" width="36" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="144.0" y="411" text-anchor="middle" class="lbl" style="font-size:10.5px">idx</text>
+<text x="144.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
+<rect x="163" y="392" width="36" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="181.0" y="411" text-anchor="middle" class="lbl" style="font-size:10.5px">tot</text>
+<text x="181.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
+<rect x="200" y="392" width="36" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="218.0" y="411" text-anchor="middle" class="lbl" style="font-size:10.5px">last</text>
+<text x="218.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
+<rect x="237" y="392" width="38" height="46" rx="4" fill="#F3E8FF" stroke="#6D28D9" stroke-width="1.3"/>
+<text x="256.0" y="411" text-anchor="middle" class="lbl" style="font-size:10.5px">ftag</text>
+<text x="256.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
+<rect x="276" y="392" width="54" height="46" rx="4" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.3"/>
+<text x="303.0" y="411" text-anchor="middle" class="lbl" style="font-size:10.5px;fill:#B91C1C">HMAC</text>
+<text x="303.0" y="427" text-anchor="middle" class="tiny" >4 B</text>
+<rect x="331" y="392" width="161" height="46" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.3"/>
+<text x="411.5" y="411" text-anchor="middle" class="lbl" style="font-size:10.5px">Fragment Payload</text>
+<text x="411.5" y="427" text-anchor="middle" class="tiny" >&lt;= 238 B (&lt;= 64 ch = 15.2 KB)</text>
+<text x="36" y="460" text-anchor="start" class="sm" >Rolling wire_gid + 32-bit HMAC gate + 2-slot LRU reassembler blocks spoofing</text>
 <rect x="524" y="356" width="496" height="124" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-<text x="540" y="378" text-anchor="start" class="sub" >(d) 16-B "BKN1" Selective NACK &amp; Generic L2/L3 (+26 B)</text>
-<rect x="540" y="392" width="68" height="46" rx="4" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.3"/>
-<text x="574.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">"BKN1"</text>
-<text x="574.0" y="427" text-anchor="middle" class="tiny" >4 B</text>
-<rect x="609" y="392" width="48" height="46" rx="4" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.3"/>
-<text x="633.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">gid</text>
-<text x="633.0" y="427" text-anchor="middle" class="tiny" >2 B</text>
-<rect x="658" y="392" width="46" height="46" rx="4" fill="#F3E8FF" stroke="#6D28D9" stroke-width="1.3"/>
-<text x="681.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">ftag</text>
-<text x="681.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
-<rect x="705" y="392" width="44" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
-<text x="727.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">tot</text>
-<text x="727.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
-<rect x="750" y="392" width="254" height="46" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.3"/>
-<text x="877.0" y="411" text-anchor="middle" class="lbl" style="font-size:11px">missing_mask (64-bit bitmap)</text>
-<text x="877.0" y="427" text-anchor="middle" class="tiny" >8 B BE  (bit i = 1 -&gt; resend chunk i)</text>
-<text x="540" y="460" text-anchor="start" class="sm" >Generic L2/L3 (SecL2L3Frame): Caller Hdr || SID(2 B) || C(8 B) || CT || Tag(16 B)</text>
+<text x="540" y="378" text-anchor="start" class="sub" >(d) 20-B Authenticated "BKN1" NACK &amp; Generic L2/L3 (+26 B)</text>
+<rect x="540" y="392" width="60" height="46" rx="4" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.3"/>
+<text x="570.0" y="411" text-anchor="middle" class="lbl" style="font-size:10.5px">"BKN1"</text>
+<text x="570.0" y="427" text-anchor="middle" class="tiny" >4 B</text>
+<rect x="601" y="392" width="46" height="46" rx="4" fill="#EBF4FF" stroke="#2B6CB0" stroke-width="1.3"/>
+<text x="624.0" y="411" text-anchor="middle" class="lbl" style="font-size:10.5px">wgid</text>
+<text x="624.0" y="427" text-anchor="middle" class="tiny" >2 B</text>
+<rect x="648" y="392" width="40" height="46" rx="4" fill="#F3E8FF" stroke="#6D28D9" stroke-width="1.3"/>
+<text x="668.0" y="411" text-anchor="middle" class="lbl" style="font-size:10.5px">ftag</text>
+<text x="668.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
+<rect x="689" y="392" width="36" height="46" rx="4" fill="#E6FFFA" stroke="#0F766E" stroke-width="1.3"/>
+<text x="707.0" y="411" text-anchor="middle" class="lbl" style="font-size:10.5px">tot</text>
+<text x="707.0" y="427" text-anchor="middle" class="tiny" >1 B</text>
+<rect x="726" y="392" width="218" height="46" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.3"/>
+<text x="835.0" y="411" text-anchor="middle" class="lbl" style="font-size:10.5px">missing_mask (64-bit bitmap)</text>
+<text x="835.0" y="427" text-anchor="middle" class="tiny" >8 B BE  (bit i = 1 -&gt; resend chunk i)</text>
+<rect x="945" y="392" width="59" height="46" rx="4" fill="#FEE2E2" stroke="#B91C1C" stroke-width="1.3"/>
+<text x="974.5" y="411" text-anchor="middle" class="lbl" style="font-size:10.5px;fill:#B91C1C">HMAC</text>
+<text x="974.5" y="427" text-anchor="middle" class="tiny" >4 B</text>
+<text x="540" y="460" text-anchor="start" class="sm" >BKQ1 = 28 B (+4 B HMAC)  |  Generic L2/L3: Hdr || SID(2) || C(8) || CT || Tag(16)</text>
 </svg>
